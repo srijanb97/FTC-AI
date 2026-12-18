@@ -1,0 +1,835 @@
+package com.localside.ai.engine
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import com.google.ai.edge.litertlm.ActivationDataType
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.NoRepeatNgramConfig
+import com.google.ai.edge.litertlm.RepetitionPenaltyConfig
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
+import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.ai.edge.litertlm.ToolProvider
+import java.io.File
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+data class LoadedModelState(
+    val modelId: String? = null,
+    val modelName: String? = null,
+    val modelPath: String? = null,
+    val activeBackend: ActiveBackend? = null,
+    val visionEnabled: Boolean = false,
+    val isLoading: Boolean = false,
+    val isGenerating: Boolean = false,
+    val conversationTokens: Int = 0,
+    val estimatedContextLimit: Int = 4096,
+    val activeToolCount: Int = 0,
+    val statusMessage: String? = null,
+    val lastError: String? = null
+)
+
+/**
+ * Owns LiteRT-LM Engine and Conversation strictly on a single background executor thread.
+ * Supports Pixel Tensor NPU + GPU -> CPU fallback, Gemma 4 multimodal vision, speculative decoding,
+ * custom context window, activation precision, thinking/reasoning budget, repetition guards,
+ * dynamic MCP tool calling via OpenApiTool/ToolProvider, and automatic sliding-window context rollover.
+ */
+class LocalInferenceEngine(
+    context: Context,
+    val hardwareProfile: DeviceHardwareProfile
+) {
+    private val appContext = context.applicationContext
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "LocalSide-LiteRT-LM").apply { isDaemon = true }
+    }
+    private val dispatcher: CoroutineDispatcher = executor.asCoroutineDispatcher()
+    private val mutex = Mutex()
+
+    private var engine: Engine? = null
+    private var conversation: Conversation? = null
+    private var currentModelId: String? = null
+    private var currentModelPath: String? = null
+    private var currentModelName: String? = null
+    private var currentBackend: ActiveBackend? = null
+    private var currentVisionEnabled: Boolean = false
+    private var currentRuntimeTuning: EngineRuntimeTuning = EngineRuntimeTuning()
+    private var currentSystemPrompt: String = DEFAULT_SYSTEM_PROMPT
+    private var currentSampling: SamplingParameters = SamplingParameters.BALANCED
+    private var currentToolSignature: String = ""
+    private var learnedContextLimit: Int = 4096
+
+    @Volatile
+    private var generating: Boolean = false
+
+    private val _state = MutableStateFlow(LoadedModelState())
+    val state: StateFlow<LoadedModelState> = _state.asStateFlow()
+
+    suspend fun loadModel(
+        modelId: String,
+        modelName: String,
+        modelPath: String,
+        isTensorNpuModel: Boolean,
+        supportsVision: Boolean = false,
+        backendPreference: BackendPreference,
+        systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+        sampling: SamplingParameters = SamplingParameters.BALANCED,
+        runtimeTuning: EngineRuntimeTuning = EngineRuntimeTuning(),
+        tools: List<ToolProvider> = emptyList(),
+        toolSignature: String = "",
+        forceReload: Boolean = false
+    ): Result<ActiveBackend> = withContext(dispatcher) {
+        mutex.withLock {
+            val file = File(modelPath)
+            if (!file.exists() || file.length() <= 0L) {
+                val msg = "Model file not found on device: $modelName"
+                _state.value = LoadedModelState(lastError = msg)
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+
+            // Reuse warm engine if same model, vision capability, and engine tuning match
+            if (!forceReload &&
+                engine != null &&
+                currentModelPath == modelPath &&
+                currentBackend != null &&
+                currentRuntimeTuning == runtimeTuning
+            ) {
+                if (!supportsVision || currentVisionEnabled) {
+                    if (systemPrompt != currentSystemPrompt ||
+                        sampling != currentSampling ||
+                        toolSignature != currentToolSignature
+                    ) {
+                        recreateConversationLocked(systemPrompt, sampling, tools, toolSignature)
+                    }
+                    return@withLock Result.success(currentBackend!!)
+                }
+            }
+
+            releaseLocked()
+
+            val candidates = BackendSelector.resolveBackendOrder(
+                isTensorNpuModel = isTensorNpuModel,
+                hardwareProfile = hardwareProfile,
+                preference = backendPreference
+            )
+            if (candidates.isEmpty()) {
+                val msg = "$modelName is compiled specifically for Google Tensor NPU and cannot run on ${hardwareProfile.shortHardwareSummary}. Download a Universal (GPU/CPU) model instead."
+                _state.value = LoadedModelState(
+                    modelId = modelId,
+                    modelName = modelName,
+                    lastError = msg
+                )
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+
+            _state.value = LoadedModelState(
+                modelId = modelId,
+                modelName = modelName,
+                modelPath = modelPath,
+                isLoading = true,
+                statusMessage = "Loading $modelName..."
+            )
+
+            val requestedMaxTokens = runtimeTuning.maxContextTokens.takeIf { it > 0 && !isTensorNpuModel }
+            val requestedSpeculative = when (runtimeTuning.speculative) {
+                SpeculativePreference.OFF -> null
+                SpeculativePreference.ADAPTIVE -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+                SpeculativePreference.ON -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ON)
+            }
+            val requestedPrecision = when (runtimeTuning.precision) {
+                PrecisionPreference.AUTO -> null
+                PrecisionPreference.FP16 -> ActivationDataType.FLOAT16
+                PrecisionPreference.FP32 -> ActivationDataType.FLOAT32
+            }
+
+            val nativeLibDir = appContext.applicationInfo.nativeLibraryDir
+            val tensorDispatchPresent = File(nativeLibDir, TENSOR_DISPATCH_LIB).exists()
+
+            var lastFailure: Throwable? = null
+            for (candidate in candidates) {
+                if (candidate == ActiveBackend.TENSOR_NPU) {
+                    Log.i(
+                        TAG,
+                        "Tensor NPU init: nativeLibraryDir=$nativeLibDir dispatchPresent=$tensorDispatchPresent"
+                    )
+                }
+
+                // For AOT Tensor NPU bundles, prefer clean default runtime options first so unsupported
+                // GPU/CPU tuning flags don't trigger unnecessary retries or failures.
+                val tuningPasses: List<Triple<Int?, SpeculativeDecodingConfig?, ActivationDataType?>> =
+                    if (candidate == ActiveBackend.TENSOR_NPU) {
+                        buildList {
+                            if (runtimeTuning.speculative == SpeculativePreference.ON) {
+                                add(Triple(null, requestedSpeculative, null))
+                            }
+                            add(Triple(null, null, null))
+                        }
+                    } else {
+                        buildList {
+                            add(Triple(requestedMaxTokens, requestedSpeculative, requestedPrecision))
+                            if (requestedMaxTokens != null || requestedSpeculative != null || requestedPrecision != null) {
+                                add(Triple(null, null, null))
+                            }
+                        }
+                    }
+
+                val visionAttempts: List<Pair<Backend?, Boolean>> = if (supportsVision) {
+                    val primaryVision = toLiteRtBackend(candidate)
+                    buildList {
+                        add(primaryVision to true)
+                        if (candidate != ActiveBackend.CPU) {
+                            add(Backend.CPU() to true)
+                        }
+                        add(null to false)
+                    }
+                } else {
+                    listOf(null to false)
+                }
+
+                for ((visionBackend, visionActive) in visionAttempts) {
+                    for ((maxTokens, specConfig, actType) in tuningPasses) {
+                        var candidateEngine: Engine? = null
+                        try {
+                            _state.value = _state.value.copy(
+                                statusMessage = buildString {
+                                    append("Initializing $modelName on ${candidate.badgeLabel}")
+                                    if (visionActive) append(" · Vision")
+                                    append("...")
+                                }
+                            )
+                            val litertBackend = toLiteRtBackend(candidate)
+                            val config = EngineConfig(
+                                modelPath = modelPath,
+                                backend = litertBackend,
+                                visionBackend = visionBackend,
+                                maxNumTokens = maxTokens,
+                                maxNumImages = if (visionActive) 4 else null,
+                                cacheDir = appContext.cacheDir.absolutePath,
+                                activationDataType = actType,
+                                speculativeDecodingConfig = specConfig
+                            )
+                            val created = Engine(config)
+                            created.initialize()
+                            candidateEngine = created
+
+                            val safeSystemPrompt = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+                            val (conv, attachedToolCount) = createConversationSafe(
+                                activeEngine = created,
+                                safeSystemPrompt = safeSystemPrompt,
+                                sampling = sampling,
+                                tools = tools
+                            )
+
+                            engine = created
+                            conversation = conv
+                            currentModelId = modelId
+                            currentModelPath = modelPath
+                            currentModelName = modelName
+                            currentBackend = candidate
+                            currentVisionEnabled = visionActive
+                            currentRuntimeTuning = runtimeTuning
+                            currentSystemPrompt = safeSystemPrompt
+                            currentSampling = sampling
+                            currentToolSignature = if (attachedToolCount > 0) toolSignature else ""
+
+                            learnedContextLimit = when {
+                                maxTokens != null && maxTokens > 0 -> maxTokens
+                                candidate == ActiveBackend.TENSOR_NPU -> 4096
+                                else -> 4096
+                            }
+                            val initialTokens = runCatching { conv.getTokenCount() }.getOrDefault(0)
+
+                            _state.value = LoadedModelState(
+                                modelId = modelId,
+                                modelName = modelName,
+                                modelPath = modelPath,
+                                activeBackend = candidate,
+                                visionEnabled = visionActive,
+                                isLoading = false,
+                                isGenerating = false,
+                                conversationTokens = initialTokens,
+                                estimatedContextLimit = learnedContextLimit,
+                                activeToolCount = attachedToolCount,
+                                statusMessage = buildString {
+                                    append("Ready on ${candidate.badgeLabel}")
+                                    if (visionActive) append(" · Vision")
+                                    if (attachedToolCount > 0) append(" · $attachedToolCount MCP")
+                                }
+                            )
+                            Log.i(TAG, "Loaded $modelName on ${candidate.badgeLabel} (vision=$visionActive, mcpTools=$attachedToolCount)")
+                            return@withLock Result.success(candidate)
+                        } catch (e: Throwable) {
+                            Log.w(
+                                TAG,
+                                "Init failed for $modelName on ${candidate.badgeLabel} (vision=$visionActive): ${e.message}",
+                                e
+                            )
+                            lastFailure = e
+                            if (candidateEngine != null) {
+                                runCatching { candidateEngine.close() }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val rawErr = lastFailure?.message ?: "Failed to initialize $modelName on any backend."
+            val errMsg = if (isTensorNpuModel) {
+                buildString {
+                    append("Tensor NPU init failed")
+                    if (!tensorDispatchPresent) {
+                        append(" (missing $TENSOR_DISPATCH_LIB in nativeLibraryDir)")
+                    }
+                    append(": ")
+                    append(rawErr)
+                    append("\n\nTip: Download 'Gemma 4 E2B (Universal)' in Models for instant GPU/CPU fallback.")
+                }
+            } else {
+                rawErr
+            }
+            _state.value = LoadedModelState(
+                modelId = modelId,
+                modelName = modelName,
+                lastError = errMsg
+            )
+            Result.failure(IllegalStateException(errMsg, lastFailure))
+        }
+    }
+
+    suspend fun getCurrentTokenCount(): Int = withContext(dispatcher) {
+        mutex.withLock {
+            val count = runCatching { conversation?.getTokenCount() ?: 0 }.getOrDefault(0)
+            _state.value = _state.value.copy(conversationTokens = count)
+            count
+        }
+    }
+
+    suspend fun recordTighterContextLimit(observedFullAtTokens: Int) = withContext(dispatcher) {
+        mutex.withLock {
+            if (observedFullAtTokens in 512..learnedContextLimit) {
+                learnedContextLimit = observedFullAtTokens
+                _state.value = _state.value.copy(estimatedContextLimit = learnedContextLimit)
+            }
+        }
+    }
+
+    /**
+     * Instantly rolls over the KV cache into a fresh Conversation (<50 ms, keeping model weights
+     * warm in RAM/TPU) seeded with a compact rolling memory of recent exchanges (stripped of
+     * internal thinking traces).
+     */
+    suspend fun compactConversation(
+        recentTurns: List<Pair<Boolean, String>>,
+        baseSystemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+        sampling: SamplingParameters = SamplingParameters.BALANCED,
+        tools: List<ToolProvider> = emptyList(),
+        toolSignature: String = ""
+    ): Boolean = withContext(dispatcher) {
+        mutex.withLock {
+            if (engine == null) return@withLock false
+            val memorySystemPrompt = buildCompactedSystemPrompt(
+                baseSystemPrompt = baseSystemPrompt,
+                recentTurns = recentTurns
+            )
+            recreateConversationLocked(memorySystemPrompt, sampling, tools, toolSignature)
+            true
+        }
+    }
+
+    suspend fun resetConversation(
+        systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+        sampling: SamplingParameters = SamplingParameters.BALANCED,
+        tools: List<ToolProvider> = emptyList(),
+        toolSignature: String = ""
+    ) = withContext(dispatcher) {
+        mutex.withLock {
+            if (engine != null) {
+                recreateConversationLocked(systemPrompt, sampling, tools, toolSignature)
+            }
+        }
+    }
+
+    fun generateStream(
+        prompt: String,
+        imagePaths: List<String> = emptyList(),
+        tuning: GenerationTuning = GenerationTuning()
+    ): Flow<StreamEvent> = callbackFlow {
+        withContext(dispatcher) {
+            mutex.withLock {
+                val activeConversation = conversation
+                val activeBackend = currentBackend
+                val activeName = currentModelName.orEmpty()
+                if (activeConversation == null || activeBackend == null) {
+                    trySend(StreamEvent.Error("No model is loaded yet. Download and select a model first."))
+                    close()
+                    return@withLock
+                }
+
+                val validImages = imagePaths.filter { File(it).let { f -> f.exists() && f.length() > 0L } }
+                if (validImages.isNotEmpty() && !currentVisionEnabled) {
+                    trySend(
+                        StreamEvent.Error(
+                            "$activeName is text-only. Switch to Gemma 4 E2B or Gemma 4 E4B for image & camera understanding."
+                        )
+                    )
+                    close()
+                    return@withLock
+                }
+
+                generating = true
+                _state.value = _state.value.copy(isGenerating = true, lastError = null)
+
+                val startMs = SystemClock.elapsedRealtime()
+                var firstTokenMs = 0L
+                var chunkCount = 0
+                val answerBuilder = StringBuilder()
+                val thoughtBuilder = StringBuilder()
+
+                val repConfig = tuning.repetitionGuard.penalty?.let { penalty ->
+                    RepetitionPenaltyConfig(repetitionPenalty = penalty)
+                }
+                val ngramConfig = tuning.repetitionGuard.ngramSize?.let { size ->
+                    NoRepeatNgramConfig(noRepeatNgramSize = size)
+                }
+                val maxTokens = tuning.maxOutputTokens.takeIf { it > 0 }
+                val thinkingConfig = ThinkingConfig(
+                    enableThinking = tuning.thinkingEnabled,
+                    thinkingTokenBudget = if (tuning.thinkingEnabled) tuning.thinkingBudget else 0
+                )
+
+                try {
+                    val stream = if (validImages.isEmpty()) {
+                        activeConversation.sendMessageStream(
+                            text = prompt,
+                            repetitionPenaltyConfig = repConfig,
+                            noRepeatNgramConfig = ngramConfig,
+                            maxOutputToken = maxTokens,
+                            thinkingConfig = thinkingConfig
+                        )
+                    } else {
+                        val parts = buildList<Content> {
+                            validImages.forEach { path -> add(Content.ImageFile(path)) }
+                            add(Content.Text(prompt.ifBlank { "Describe this image in detail." }))
+                        }
+                        activeConversation.sendMessageStream(
+                            contents = Contents.of(parts),
+                            repetitionPenaltyConfig = repConfig,
+                            noRepeatNgramConfig = ngramConfig,
+                            maxOutputToken = maxTokens,
+                            thinkingConfig = thinkingConfig
+                        )
+                    }
+
+                    stream
+                        .catch { err -> throw err }
+                        .collect { message ->
+                            val thoughtDelta = extractThoughtChannelDelta(message.channels)
+                            val textDelta = message.toString()
+
+                            if (thoughtDelta.isNotEmpty() || textDelta.isNotEmpty()) {
+                                if (firstTokenMs == 0L) {
+                                    firstTokenMs = SystemClock.elapsedRealtime() - startMs
+                                }
+                                chunkCount++
+                                if (thoughtDelta.isNotEmpty()) {
+                                    thoughtBuilder.append(thoughtDelta)
+                                }
+                                if (textDelta.isNotEmpty()) {
+                                    answerBuilder.append(textDelta)
+                                }
+                                val (mergedThought, cleanAnswer) = splitThoughtAndAnswer(
+                                    channelThought = thoughtBuilder.toString(),
+                                    rawAnswer = answerBuilder.toString()
+                                )
+                                trySend(
+                                    StreamEvent.Token(
+                                        delta = textDelta,
+                                        accumulated = composeDisplayContent(
+                                            thought = mergedThought,
+                                            answer = cleanAnswer
+                                        ),
+                                        thought = mergedThought
+                                    )
+                                )
+                            }
+                        }
+
+                    val totalMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                    val (finalThought, finalCleanAnswer) = splitThoughtAndAnswer(
+                        channelThought = thoughtBuilder.toString(),
+                        rawAnswer = answerBuilder.toString()
+                    )
+                    val fullAnswer = composeDisplayContent(
+                        thought = finalThought,
+                        answer = finalCleanAnswer
+                    ).trim()
+                    val estimatedTokens = maxOf(chunkCount, (fullAnswer.length / 4).coerceAtLeast(1))
+                    val metrics = InferenceMetrics(
+                        timeToFirstTokenMs = firstTokenMs,
+                        totalDurationMs = totalMs,
+                        estimatedTokens = estimatedTokens,
+                        activeBackend = activeBackend,
+                        modelName = activeName
+                    )
+                    trySend(
+                        StreamEvent.Completed(
+                            fullText = fullAnswer,
+                            metrics = metrics,
+                            thought = finalThought.trim()
+                        )
+                    )
+                } catch (ce: CancellationException) {
+                    runCatching { activeConversation.cancelProcess() }
+                    val totalMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                    val (partialThought, partialAnswer) = splitThoughtAndAnswer(
+                        channelThought = thoughtBuilder.toString(),
+                        rawAnswer = answerBuilder.toString()
+                    )
+                    val partial = composeDisplayContent(
+                        thought = partialThought,
+                        answer = partialAnswer
+                    ).trim()
+                    if (partial.isNotEmpty()) {
+                        trySend(
+                            StreamEvent.Completed(
+                                fullText = partial,
+                                metrics = InferenceMetrics(
+                                    timeToFirstTokenMs = firstTokenMs,
+                                    totalDurationMs = totalMs,
+                                    estimatedTokens = maxOf(chunkCount, 1),
+                                    activeBackend = activeBackend,
+                                    modelName = activeName
+                                ),
+                                thought = partialThought.trim()
+                            )
+                        )
+                    }
+                    throw ce
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Inference error: ${e.message}", e)
+                    val msg = e.message ?: "Generation failed."
+                    _state.value = _state.value.copy(lastError = msg)
+                    trySend(StreamEvent.Error(msg))
+                } finally {
+                    generating = false
+                    val updatedTokens = runCatching { activeConversation.getTokenCount() }.getOrDefault(
+                        _state.value.conversationTokens
+                    )
+                    _state.value = _state.value.copy(
+                        isGenerating = false,
+                        conversationTokens = updatedTokens
+                    )
+                }
+            }
+        }
+        close()
+        awaitClose {
+            if (generating) {
+                runCatching { conversation?.cancelProcess() }
+            }
+        }
+    }
+
+    fun cancelGeneration() {
+        executor.execute {
+            if (generating) {
+                runCatching { conversation?.cancelProcess() }
+            }
+        }
+    }
+
+    suspend fun unload() = withContext(dispatcher) {
+        mutex.withLock {
+            releaseLocked()
+        }
+    }
+
+    fun shutdown() {
+        executor.execute {
+            runCatching {
+                if (generating) {
+                    conversation?.cancelProcess()
+                }
+                conversation?.close()
+                conversation = null
+                engine?.close()
+                engine = null
+            }
+            executor.shutdown()
+        }
+    }
+
+    private fun createConversationSafe(
+        activeEngine: Engine,
+        safeSystemPrompt: String,
+        sampling: SamplingParameters,
+        tools: List<ToolProvider>
+    ): Pair<Conversation, Int> {
+        val sampler = SamplerConfig(
+            topK = sampling.topK,
+            topP = sampling.topP,
+            temperature = sampling.temperature
+        )
+        if (tools.isNotEmpty()) {
+            val withTools = runCatching {
+                activeEngine.createConversation(
+                    ConversationConfig(
+                        systemInstruction = Contents.of(safeSystemPrompt),
+                        tools = tools,
+                        samplerConfig = sampler,
+                        automaticToolCalling = true
+                    )
+                )
+            }
+            if (withTools.isSuccess) {
+                return withTools.getOrThrow() to tools.size
+            }
+            Log.w(TAG, "Model rejected MCP tool registration; falling back to plain conversation: ${withTools.exceptionOrNull()?.message}")
+        }
+        val plain = activeEngine.createConversation(
+            ConversationConfig(
+                systemInstruction = Contents.of(safeSystemPrompt),
+                samplerConfig = sampler
+            )
+        )
+        return plain to 0
+    }
+
+    private suspend fun recreateConversationLocked(
+        systemPrompt: String,
+        sampling: SamplingParameters,
+        tools: List<ToolProvider> = emptyList(),
+        toolSignature: String = ""
+    ) {
+        waitForIdleLocked()
+        conversation?.let { conv ->
+            runCatching { conv.close() }
+        }
+        conversation = null
+
+        val safeSystemPrompt = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+        val activeEngine = engine ?: return
+        val (freshConv, attachedToolCount) = createConversationSafe(
+            activeEngine = activeEngine,
+            safeSystemPrompt = safeSystemPrompt,
+            sampling = sampling,
+            tools = tools
+        )
+        conversation = freshConv
+        currentSystemPrompt = safeSystemPrompt
+        currentSampling = sampling
+        currentToolSignature = if (attachedToolCount > 0) toolSignature else ""
+        val tokens = runCatching { freshConv.getTokenCount() }.getOrDefault(0)
+        val backendLabel = currentBackend?.badgeLabel.orEmpty()
+        _state.value = _state.value.copy(
+            conversationTokens = tokens,
+            activeToolCount = attachedToolCount,
+            statusMessage = if (backendLabel.isNotBlank()) {
+                buildString {
+                    append("Ready on $backendLabel")
+                    if (currentVisionEnabled) append(" · Vision")
+                    if (attachedToolCount > 0) append(" · $attachedToolCount MCP")
+                }
+            } else {
+                _state.value.statusMessage
+            },
+            lastError = null
+        )
+    }
+
+    private suspend fun releaseLocked() {
+        waitForIdleLocked()
+        conversation?.let { conv ->
+            runCatching { conv.close() }
+        }
+        conversation = null
+        engine?.let { eng ->
+            runCatching { eng.close() }
+        }
+        engine = null
+        currentModelId = null
+        currentModelPath = null
+        currentModelName = null
+        currentBackend = null
+        currentVisionEnabled = false
+        currentToolSignature = ""
+        _state.value = LoadedModelState()
+    }
+
+    private suspend fun waitForIdleLocked() {
+        var attempts = 0
+        while (generating && attempts < 50) {
+            runCatching { conversation?.cancelProcess() }
+            delay(100)
+            attempts++
+        }
+    }
+
+    private fun toLiteRtBackend(backend: ActiveBackend): Backend {
+        return when (backend) {
+            ActiveBackend.TENSOR_NPU -> Backend.NPU(
+                nativeLibraryDir = appContext.applicationInfo.nativeLibraryDir
+            )
+            ActiveBackend.GPU -> Backend.GPU()
+            ActiveBackend.CPU -> Backend.CPU()
+        }
+    }
+
+    companion object {
+        private const val TAG = "LocalInferenceEngine"
+        private const val TENSOR_DISPATCH_LIB = "libLiteRtDispatch_GoogleTensor.so"
+        const val DEFAULT_SYSTEM_PROMPT =
+            "You are LocalSide AI, a concise, accurate, on-device assistant. " +
+                "Format code clearly with fenced markdown blocks. When web search context is provided, cite sources using [1], [2], etc."
+
+        private val CLOSED_THOUGHT_PATTERNS = listOf(
+            Regex("""<\|channel>thought\b\s*(.*?)<channel\|>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            Regex("""<\|channel>thinking\b\s*(.*?)<channel\|>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            Regex("""<think>(.*?)</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            Regex("""<thought>(.*?)</thought>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            Regex("""<\|thought\|>(.*?)<\|/thought\|>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        )
+
+        private val OPEN_THOUGHT_PREFIXES = listOf(
+            Regex("""^<\|channel>thought\b\s*""", RegexOption.IGNORE_CASE),
+            Regex("""^<\|channel>thinking\b\s*""", RegexOption.IGNORE_CASE),
+            Regex("""^<think>\s*""", RegexOption.IGNORE_CASE),
+            Regex("""^<thought>\s*""", RegexOption.IGNORE_CASE),
+            Regex("""^<\|thought\|>\s*""", RegexOption.IGNORE_CASE)
+        )
+
+        private val STRAY_CLOSE_MARKERS = listOf("<channel|>", "</think>", "</thought>", "<|/thought|>")
+
+        internal fun extractThoughtChannelDelta(channels: Map<String, String>): String {
+            if (channels.isEmpty()) return ""
+            return buildString {
+                channels.forEach { (key, value) ->
+                    if (value.isNotEmpty() &&
+                        (key.contains("thought", ignoreCase = true) ||
+                            key.contains("think", ignoreCase = true) ||
+                            key.contains("reason", ignoreCase = true))
+                    ) {
+                        append(value)
+                    }
+                }
+            }
+        }
+
+        internal fun splitThoughtAndAnswer(channelThought: String, rawAnswer: String): Pair<String, String> {
+            val thoughts = mutableListOf<String>()
+            if (channelThought.isNotBlank()) {
+                thoughts += channelThought.trim()
+            }
+            var remaining = rawAnswer
+
+            // 1. Extract any complete tagged thinking blocks (Gemma 4 <|channel>thought...<channel|>, <think>...</think>, etc.)
+            for (pattern in CLOSED_THOUGHT_PATTERNS) {
+                while (true) {
+                    val m = pattern.find(remaining) ?: break
+                    val extracted = m.groupValues[1].trim()
+                    if (extracted.isNotEmpty()) {
+                        thoughts += extracted
+                    }
+                    remaining = remaining.removeRange(m.range)
+                }
+            }
+
+            // 2. Handle LiteRT-LM forced-close leaks (e.g. Gemma 4 emitting stray <channel|> after budget close)
+            for (marker in STRAY_CLOSE_MARKERS) {
+                val idx = remaining.indexOf(marker, ignoreCase = true)
+                if (idx >= 0) {
+                    val before = remaining.substring(0, idx).trim()
+                    val after = remaining.substring(idx + marker.length)
+                    if (before.isNotEmpty()) {
+                        thoughts += before
+                    }
+                    remaining = after
+                }
+            }
+
+            // 3. Handle unclosed opening tag while still streaming thinking tokens
+            val trimmedStart = remaining.trimStart()
+            for (prefixRegex in OPEN_THOUGHT_PREFIXES) {
+                val m = prefixRegex.find(trimmedStart)
+                if (m != null) {
+                    val streamingThought = trimmedStart.substring(m.range.last + 1).trim()
+                    if (streamingThought.isNotEmpty()) {
+                        thoughts += streamingThought
+                    }
+                    return thoughts.joinToString("\n\n") to ""
+                }
+            }
+
+            return thoughts.joinToString("\n\n").trim() to remaining.trimStart('\n')
+        }
+
+        internal fun composeDisplayContent(thought: String, answer: String): String {
+            val cleanThought = thought.trim()
+            if (cleanThought.isEmpty()) return answer
+            return if (answer.isBlank()) {
+                "<think>\n$cleanThought\n</think>"
+            } else {
+                "<think>\n$cleanThought\n</think>\n\n$answer"
+            }
+        }
+
+        fun isContextFullError(message: String?): Boolean {
+            if (message.isNullOrBlank()) return false
+            val lower = message.lowercase()
+            return lower.contains("max_num_tokens") ||
+                lower.contains("max tokens") ||
+                lower.contains("maximum number of tokens") ||
+                lower.contains("context window") ||
+                lower.contains("context length") ||
+                lower.contains("kv cache") ||
+                lower.contains("kv_cache") ||
+                lower.contains("resource_exhausted") ||
+                lower.contains("token limit") ||
+                lower.contains("sequence length") ||
+                lower.contains("input is too long") ||
+                lower.contains("exceeds maximum")
+        }
+
+        internal fun buildCompactedSystemPrompt(
+            baseSystemPrompt: String,
+            recentTurns: List<Pair<Boolean, String>>,
+            maxTurns: Int = 4,
+            maxCharsPerTurn: Int = 240
+        ): String {
+            val cleanBase = baseSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+            val recent = recentTurns.takeLast(maxTurns).mapNotNull { (isUser, content) ->
+                val (_, strippedAnswer) = splitThoughtAndAnswer("", content)
+                val compact = strippedAnswer.replace(Regex("\\s+"), " ").trim().take(maxCharsPerTurn)
+                if (compact.isBlank()) null else (if (isUser) "User: " else "Assistant: ") + compact
+            }
+            if (recent.isEmpty()) return cleanBase
+            return buildString {
+                appendLine(cleanBase)
+                appendLine()
+                appendLine("Recent conversation memory (earlier context was compacted to keep memory fresh):")
+                recent.forEach { appendLine("- $it") }
+            }
+        }
+    }
+}

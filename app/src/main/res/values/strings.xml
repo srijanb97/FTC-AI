@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">LocalSide AI</string>
+    <string name="share_action_label">Ask LocalSide AI</string>
+    <string name="process_text_label">LocalSide AI</string>
+</resources>

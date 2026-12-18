@@ -1,0 +1,59 @@
+# LocalSide AI — Offline On-Device LLM Toolkit for Android
+
+LocalSide AI is an offline-first native Android app built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with non-Pixel Play Store phones** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
+
+## Highlights (`v1.0.9`)
+
+- **Offline Chat (`Chat`)**:
+  - Persistent SQLite conversation history, live hardware & token counter badge, and one-tap model switching.
+  - **Collapsible Thinking Accordion**: Separates Gemma 4 / Qwen reasoning (`<|channel>thought...<channel|>`, `<think>...</think>`) into a collapsible card with an arrow toggle above the final output; Copy grabs only the clean final answer.
+  - **Automatic Sliding-Window Context Rollover**: Monitors KV-cache usage via `Conversation.getTokenCount()` and automatically rolls over into a fresh conversation seeded with compact recent memory (stripped of old thinking traces) whenever the context window fills up.
+- **Native MCP (Model Context Protocol) Support**:
+  - **Streamable HTTP JSON-RPC 2.0 + SSE Client** (`McpClient`) with `initialize` handshake, `Mcp-Session-Id` tracking, `tools/list` discovery, `tools/call` execution, optional Bearer auth, and 1-tap public presets (**DeepWiki**, **Context7 Docs**).
+  - **Built-in Offline LocalSide Device Tools**: `get_current_datetime`, safe scientific `calculate_math`, `get_device_status` (battery/hardware/network), and `fetch_webpage`.
+  - Bridged directly into LiteRT-LM `0.21.0`'s native `OpenApiTool` / `ToolProvider` with live `"Calling MCP: ..."` indicators and compact management in both **Chat** and **Settings**.
+- **Multimodal Vision & Voice Input**:
+  - Camera photo capture (using Android `ImageDecoder` with automatic EXIF orientation + resizing) and gallery picker for **Gemma 4 Vision**.
+  - Offline-preferred Android speech-to-text microphone input.
+- **Opt-In Live Web & Breaking News Grounding**:
+  - Detects breaking/world/topic news queries and pulls live multi-outlet RSS feeds (**BBC World**, **Al Jazeera**, **NPR World**, **Google News**).
+  - Fetches and extracts clean readable article paragraphs in parallel for both news and general web searches (DuckDuckGo HTML Lite, Wikipedia, or custom SearXNG), capped to a mobile-friendly context budget with inline `[1]`, `[2]` source chips.
+- **Side-by-Side Model Arena (`Compare`)**: Compare two local models on the same prompt with live streaming, TTFT & tokens/sec telemetry, Coding Mode, and winner voting.
+- **Free Offline AI Tools & Coding Studio (`Tools`)**:
+  - Everyday tools (Summarize, Rewrite, Translate, Explain, Reply Draft) + Coding Studio (Generate, Debug, Explain, Refactor, Unit Tests) with fenced code cards and one-tap copy.
+  - Android **Split-Screen**, **Share Sheet (`ACTION_SEND`)**, and **Text-Selection Popup (`ACTION_PROCESS_TEXT`)** integration.
+- **Model Manager (`Models`)**:
+  - Resumable HTTP Range downloads with true Pause (`Call.cancel()`) and Stop/Discard controls.
+  - Built-in Apache-2.0 `litert-community` catalog (Gemma 4 E2B Tensor G6/Universal, Gemma 4 E4B, Qwen 3 0.6B, Qwen 2.5 Coder 1.5B/3B, Qwen 2.5 1.5B).
+  - **Hugging Face Repo `.litertlm` Scanner** (paste any `owner/repo` or HF URL to discover & download compatible `.litertlm` files) + local file import.
+- **AI Efficacy Tuning (`Settings`)**: Thinking mode & token budget, system personas + custom instruction, sampling presets & Temperature/Top-K/Top-P sliders, Repetition Guard, Context Window, Max Output, Speculative Decoding, Activation Precision, and Web Search depth.
+- **Minimalist Design**: Pure-white light theme (`#FFFFFF`), Antigravity-style obsidian dark theme (`#0A0C10`), compact icon-first controls, and a minimalist brain-inside-phone adaptive launcher icon.
+
+## Hardware Acceleration Matrix
+
+| Device Class | Model Variant | Execution Path |
+|---|---|---|
+| **Pixel 11 (Tensor G6)** | `*_Google_Tensor_G6.litertlm` | Dedicated **Google Tensor NPU** (`libLiteRtDispatch_GoogleTensor.so` + `libedgetpu_litert.so`) |
+| **Pixel 10 (Tensor G5)** | `*_Google_Tensor_G5.litertlm` | Dedicated **Google Tensor NPU** |
+| **All Play Store Phones** (Pixel & Non-Pixel) | Universal `.litertlm` | **GPU (OpenCL/Vulkan)** → **CPU (XNNPACK)** |
+
+## Build & Test
+
+```bash
+# Run JVM unit tests (13 tests)
+./gradlew testDebugUnitTest
+
+# Build debug APK
+./gradlew assembleDebug
+
+# Install onto a connected device via ADB
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+
+# Build Play Store release bundle (configure signingConfigs first)
+./gradlew bundleRelease
+```
+
+## Requirements
+
+- Android Studio / AGP `8.13.2`, Gradle `8.13`, Kotlin `2.4.21`, JDK 17+ (built with OpenJDK 21), `compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`, `arm64-v8a`.
+- `jniLibs.useLegacyPackaging = true` in `app/build.gradle.kts` is required by LiteRT-LM's `Backend.NPU(nativeLibraryDir)` so `libLiteRtDispatch_GoogleTensor.so` is extracted to disk on install (LiteRT `2.5.0` `.so` libraries remain 16 KB ELF-aligned).

@@ -1,0 +1,103 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.localside.ai"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.localside.ai"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 10
+        versionName = "1.0.9"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+
+        // Play Store 64-bit ARM64 target for LiteRT-LM on-device inference
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            // Required by LiteRT-LM Backend.NPU(nativeLibraryDir) so libLiteRtDispatch_GoogleTensor.so
+            // is extracted to disk on install (LiteRT 2.5.0 .so libraries remain 16 KB ELF-aligned)
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    // Google AI Edge LiteRT-LM (CPU XNNPACK + GPU OpenCL/Vulkan + NPU dispatch)
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
+    // Google Tensor NPU runtime (used automatically on Pixel Tensor G5/G6; safely bypassed on non-Pixel devices)
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.5.0")
+
+    // Jetpack Compose & Material 3 (aligned with compileSdk 36 / AGP 8.13.2)
+    val composeBom = platform("androidx.compose:compose-bom:2025.12.01")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+
+    // AndroidX Core, Lifecycle, Activity
+    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
+    implementation("androidx.documentfile:documentfile:1.1.0")
+
+    // Coroutines & Networking for resumable model downloads
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Testing
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+}
