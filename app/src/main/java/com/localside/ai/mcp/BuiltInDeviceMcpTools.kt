@@ -8,13 +8,13 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.localside.ai.data.SettingsStore
 import com.localside.ai.engine.DeviceHardwareProfile
 import com.localside.ai.search.WebSearchClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
@@ -24,24 +24,21 @@ import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
 /**
- * Built-in local Android MCP server ("LocalSide Device Tools") that works out-of-the-box
+ * Built-in local Android MCP server ("FTC-AI Device Tools") that works out-of-the-box
  * with zero external setup: live device clock, accurate math calculator, phone status,
- * and on-demand webpage text reader.
+ * FTC-Search multi-engine web search, and focused webpage reader.
  */
 class BuiltInDeviceMcpTools(
     context: Context,
-    private val hardwareProfile: DeviceHardwareProfile
+    private val hardwareProfile: DeviceHardwareProfile,
+    private val webSearchClient: WebSearchClient = WebSearchClient(context),
+    private val settingsStore: SettingsStore? = null
 ) {
     private val appContext = context.applicationContext
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
 
     fun serverConfig(enabled: Boolean = true): McpServerConfig = McpServerConfig(
         id = SERVER_ID,
@@ -61,7 +58,14 @@ class BuiltInDeviceMcpTools(
             "get_current_datetime" -> executeDateTime()
             "calculate_math" -> executeMath(args.get("expression")?.asString.orEmpty())
             "get_device_status" -> executeDeviceStatus()
-            "fetch_webpage" -> executeFetchWebpage(args.get("url")?.asString.orEmpty())
+            "web_search" -> executeWebSearch(
+                query = args.get("query")?.asString.orEmpty(),
+                maxResults = args.get("max_results")?.asInt ?: 4
+            )
+            "fetch_webpage" -> executeFetchWebpage(
+                url = args.get("url")?.asString.orEmpty(),
+                focus = args.get("focus")?.asString.orEmpty()
+            )
             else -> "Unknown local tool: $toolName"
         }
     }
@@ -121,32 +125,54 @@ class BuiltInDeviceMcpTools(
         }
     }
 
-    private fun executeFetchWebpage(url: String): String {
+    private fun executeWebSearch(query: String, maxResults: Int): String {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) return "Error: empty search query."
+        val currentSettings = settingsStore?.settings?.value
+        val result = runBlocking(Dispatchers.IO) {
+            webSearchClient.search(
+                query = cleaned,
+                customSearxngBaseUrl = currentSettings?.customSearchUrl.orEmpty(),
+                maxResults = maxResults.coerceIn(3, 6),
+                tavilyApiKey = currentSettings?.tavilyApiKey.orEmpty(),
+                braveApiKey = currentSettings?.braveSearchApiKey.orEmpty()
+            )
+        }
+        return result.fold(
+            onSuccess = { res ->
+                if (res.sources.isEmpty()) {
+                    "No web results found for \"$cleaned\"."
+                } else {
+                    buildString {
+                        appendLine("FTC-Search (${res.providerName}) results for \"$cleaned\":")
+                        res.sources.forEachIndexed { idx, src ->
+                            appendLine("[${idx + 1}] ${src.title} (${src.domain}) - ${src.url}")
+                            val body = src.pageExcerpt.ifBlank { src.snippet }.take(520)
+                            if (body.isNotBlank()) {
+                                appendLine("    $body")
+                            }
+                        }
+                    }.trim()
+                }
+            },
+            onFailure = { err ->
+                "Web search failed: ${err.message ?: "network error"}"
+            }
+        )
+    }
+
+    private fun executeFetchWebpage(url: String, focus: String): String {
         val cleaned = url.trim()
         if (!cleaned.startsWith("http://") && !cleaned.startsWith("https://")) {
             return "Error: URL must start with http:// or https://"
         }
-        return runCatching {
-            val req = Request.Builder()
-                .url(cleaned)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 11) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
-                .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
-                .build()
-            httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    return@runCatching "HTTP ${res.code} fetching $cleaned"
-                }
-                val body = res.body?.string().orEmpty().take(300_000)
-                val extracted = WebSearchClient.extractReadableText(body, maxChars = 1400)
-                if (extracted.isBlank()) {
-                    "Fetched $cleaned but could not extract readable text."
-                } else {
-                    "Content from $cleaned:\n$extracted"
-                }
-            }
-        }.getOrElse { err ->
-            "Failed to fetch $cleaned: ${err.message}"
+        val result = runBlocking(Dispatchers.IO) {
+            webSearchClient.readUrlFocused(url = cleaned, focusQuery = focus, maxChars = 1800)
         }
+        return result.fold(
+            onSuccess = { extracted -> "Content from $cleaned:\n$extracted" },
+            onFailure = { err -> "Failed to read $cleaned: ${err.message}" }
+        )
     }
 
     companion object {
@@ -169,9 +195,14 @@ class BuiltInDeviceMcpTools(
                 inputSchemaJson = """{"type":"object","properties":{}}"""
             ),
             McpToolDefinition(
+                name = "web_search",
+                description = "Search the live web using FTC-Search (multi-engine fusion + deep page reading) to find up-to-date facts, local guides, news, or developer docs.",
+                inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Search query"},"max_results":{"type":"integer","description":"Number of results (3-6)"}},"required":["query"]}"""
+            ),
+            McpToolDefinition(
                 name = "fetch_webpage",
-                description = "Fetch and read the main readable text content from a specific https:// webpage URL.",
-                inputSchemaJson = """{"type":"object","properties":{"url":{"type":"string","description":"Full https:// URL to read"}},"required":["url"]}"""
+                description = "Fetch and read structured, query-focused content (sections, tables, lists, code) from a specific https:// webpage URL.",
+                inputSchemaJson = """{"type":"object","properties":{"url":{"type":"string","description":"Full https:// URL to read"},"focus":{"type":"string","description":"Optional topic or keywords to focus passage extraction on"}},"required":["url"]}"""
             )
         )
 

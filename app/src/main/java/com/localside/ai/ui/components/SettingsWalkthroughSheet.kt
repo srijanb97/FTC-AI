@@ -104,17 +104,17 @@ private val SettingsGuideItems = listOf(
     ),
     SettingGuideItem(
         icon = Icons.Default.Public,
-        title = "Web Search Grounding",
-        recommended = "Default OFF · 5 sources",
-        whatItIs = "Controls optional live internet lookups (for breaking news, weather, or recent events). You can always flip Web Search on or off per chat inside the + button.",
-        whatChangingDoes = "• Default ON automatically searches the web for every new chat.\n• Sources per query (3 / 5 / 8): More sources give richer facts and headlines, while fewer sources reply faster.\n• Custom SearXNG URL: Optional field only for power users running their own private search server."
+        title = "Web Search (FTC-Search)",
+        recommended = "Default OFF · 5 sources · Zero API keys needed",
+        whatItIs = "Controls FTC-Search, a built-in multi-engine search & deep page reader (DuckDuckGo, Bing, Wikivoyage, Wikipedia, StackOverflow, GitHub, and live World News RSS) with BM25+ passage ranking so your local AI reads real facts instead of listing links.",
+        whatChangingDoes = "• Default ON automatically searches the web for every new chat (you can always toggle Web Search per chat inside the + button).\n• Sources per query (3 / 5 / 8): More sources give deeper detail, while fewer reply faster.\n• Optional BYOK keys (Tavily, Brave Search, or SearXNG): Completely optional — zero-key FTC-Search works out of the box."
     ),
     SettingGuideItem(
         icon = Icons.Default.Extension,
         title = "MCP Servers (AI Tools & Plug-ins)",
-        recommended = "Built-in Device Tools ON",
-        whatItIs = "MCP (Model Context Protocol) gives your AI safe plug-in tools — like checking the real clock, doing exact calculator math, reading battery/device status, or connecting to docs servers like DeepWiki.",
-        whatChangingDoes = "Turning a server ON lets the AI call its tools automatically when helpful (you'll see a live 'Calling MCP...' label). Turning it OFF keeps the AI purely conversational."
+        recommended = "Master switch ON · Built-in Device Tools ON",
+        whatItIs = "MCP (Model Context Protocol) gives your AI safe plug-in tools — including live clock, exact calculator math, battery/device status, on-demand web search & focused webpage reading, or remote docs servers like DeepWiki.",
+        whatChangingDoes = "Use the master switch right here in Settings to turn MCP tools ON or OFF globally (kept out of the chat query box for a clean workspace). When ON, you can toggle individual servers or add custom remote MCP servers."
     ),
     SettingGuideItem(
         icon = Icons.Default.Key,

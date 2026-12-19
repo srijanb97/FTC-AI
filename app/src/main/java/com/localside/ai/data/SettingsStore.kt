@@ -37,7 +37,10 @@ data class AppSettings(
     val webSearchDepth: Int = 5,
     val webSearchDefaultOn: Boolean = false,
     val hasCompletedOnboarding: Boolean = false,
-    val memoryEnabled: Boolean = true
+    val memoryEnabled: Boolean = true,
+    val mcpEnabled: Boolean = true,
+    val tavilyApiKey: String = "",
+    val braveSearchApiKey: String = ""
 ) {
     fun resolvedSystemPrompt(): String {
         return if (persona == SystemPersona.CUSTOM && customSystemPrompt.isNotBlank()) {
@@ -112,7 +115,10 @@ class SettingsStore(context: Context) {
             webSearchDepth = prefs.getInt(KEY_WEB_DEPTH, 5),
             webSearchDefaultOn = prefs.getBoolean(KEY_WEB_DEFAULT_ON, false),
             hasCompletedOnboarding = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
-            memoryEnabled = prefs.getBoolean(KEY_MEMORY_ENABLED, true)
+            memoryEnabled = prefs.getBoolean(KEY_MEMORY_ENABLED, true),
+            mcpEnabled = prefs.getBoolean(KEY_MCP_ENABLED, true),
+            tavilyApiKey = prefs.getString(KEY_TAVILY_API_KEY, "").orEmpty(),
+            braveSearchApiKey = prefs.getString(KEY_BRAVE_API_KEY, "").orEmpty()
         )
     }
 
@@ -142,6 +148,9 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_WEB_DEFAULT_ON, updated.webSearchDefaultOn)
             .putBoolean(KEY_ONBOARDING_DONE, updated.hasCompletedOnboarding)
             .putBoolean(KEY_MEMORY_ENABLED, updated.memoryEnabled)
+            .putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
+            .putString(KEY_TAVILY_API_KEY, updated.tavilyApiKey)
+            .putString(KEY_BRAVE_API_KEY, updated.braveSearchApiKey)
             .apply()
         _settings.value = updated
     }
@@ -171,5 +180,8 @@ class SettingsStore(context: Context) {
         private const val KEY_WEB_DEFAULT_ON = "web_search_default_on"
         private const val KEY_ONBOARDING_DONE = "has_completed_onboarding"
         private const val KEY_MEMORY_ENABLED = "memory_enabled"
+        private const val KEY_MCP_ENABLED = "mcp_enabled"
+        private const val KEY_TAVILY_API_KEY = "tavily_api_key"
+        private const val KEY_BRAVE_API_KEY = "brave_search_api_key"
     }
 }

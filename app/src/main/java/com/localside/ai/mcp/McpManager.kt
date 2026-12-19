@@ -8,7 +8,9 @@ import com.google.ai.edge.litertlm.tool
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.localside.ai.data.SettingsStore
 import com.localside.ai.engine.DeviceHardwareProfile
+import com.localside.ai.search.WebSearchClient
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,11 +23,13 @@ import kotlinx.coroutines.flow.update
  */
 class McpManager(
     context: Context,
-    hardwareProfile: DeviceHardwareProfile
+    hardwareProfile: DeviceHardwareProfile,
+    webSearchClient: WebSearchClient = WebSearchClient(context),
+    settingsStore: SettingsStore? = null
 ) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val client = McpClient()
-    private val builtInTools = BuiltInDeviceMcpTools(context, hardwareProfile)
+    private val builtInTools = BuiltInDeviceMcpTools(context, hardwareProfile, webSearchClient, settingsStore)
 
     private val _servers = MutableStateFlow(loadServers())
     val servers: StateFlow<List<McpServerConfig>> = _servers.asStateFlow()

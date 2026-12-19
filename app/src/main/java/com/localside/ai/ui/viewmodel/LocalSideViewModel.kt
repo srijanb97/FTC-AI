@@ -114,7 +114,6 @@ data class ChatUiState(
     val attachedAudioDurationMs: Long = 0L,
     val attachedDocument: AttachedDocument? = null,
     val webSearchEnabled: Boolean = false,
-    val mcpEnabled: Boolean = true,
     val searchStatus: String? = null,
     val streamingSources: List<WebSource> = emptyList(),
     val streamingReply: String = "",
@@ -417,9 +416,37 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateCustomSearchUrl(url: String) {
         settingsStore.update { it.copy(customSearchUrl = url.trim()) }
         _snackbarMessage.value = if (url.isBlank()) {
-            "Using built-in DuckDuckGo + Wikipedia web search"
+            "Using built-in FTC-Search multi-engine web search"
         } else {
             "Custom SearXNG search endpoint saved"
+        }
+    }
+
+    fun updateTavilyApiKey(key: String) {
+        settingsStore.update { it.copy(tavilyApiKey = key.trim()) }
+        _snackbarMessage.value = if (key.isBlank()) {
+            "Tavily API key cleared"
+        } else {
+            "Tavily search key saved"
+        }
+    }
+
+    fun updateBraveSearchApiKey(key: String) {
+        settingsStore.update { it.copy(braveSearchApiKey = key.trim()) }
+        _snackbarMessage.value = if (key.isBlank()) {
+            "Brave Search API key cleared"
+        } else {
+            "Brave Search key saved"
+        }
+    }
+
+    fun updateMcpEnabled(enabled: Boolean) {
+        settingsStore.update { it.copy(mcpEnabled = enabled) }
+        val count = mcpManager.activeToolCount()
+        _snackbarMessage.value = if (enabled) {
+            "MCP Tools ON ($count active)"
+        } else {
+            "MCP Tools OFF"
         }
     }
 
@@ -723,6 +750,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
                         maxResults = currentSettings.webSearchDepth,
                         recentUserTurns = priorUserTexts,
+                        tavilyApiKey = currentSettings.tavilyApiKey,
+                        braveApiKey = currentSettings.braveSearchApiKey,
                         onStatus = { status ->
                             _chatState.update { it.copy(searchStatus = status) }
                         }
@@ -750,7 +779,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     promptWithDoc
                 }
 
-                val (mcpToolSig, mcpToolProviders) = if (_chatState.value.mcpEnabled) {
+                val (mcpToolSig, mcpToolProviders) = if (currentSettings.mcpEnabled) {
                     mcpManager.buildLiteRtToolProviders { activity ->
                         _chatState.update { it.copy(searchStatus = activity) }
                     }
@@ -1081,6 +1110,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         query = prompt,
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
                         maxResults = currentSettings.webSearchDepth,
+                        tavilyApiKey = currentSettings.tavilyApiKey,
+                        braveApiKey = currentSettings.braveSearchApiKey,
                         onStatus = { status ->
                             _compareState.update { it.copy(searchStatus = status) }
                         }
@@ -1417,6 +1448,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         query = input,
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
                         maxResults = currentSettings.webSearchDepth,
+                        tavilyApiKey = currentSettings.tavilyApiKey,
+                        braveApiKey = currentSettings.braveSearchApiKey,
                         onStatus = { status ->
                             _toolsState.update { it.copy(statusText = status) }
                         }
@@ -1515,21 +1548,11 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- MCP (Model Context Protocol) Tools ---
 
-    fun toggleChatMcp(enabled: Boolean) {
-        _chatState.update { it.copy(mcpEnabled = enabled) }
-        val count = mcpManager.activeToolCount()
-        _snackbarMessage.value = if (enabled) {
-            "MCP Tools ON ($count active)"
-        } else {
-            "MCP Tools OFF"
-        }
-    }
-
     fun addMcpServer(name: String, url: String, authToken: String) {
         viewModelScope.launch {
             val res = mcpManager.addServer(name, url, authToken)
             res.onSuccess { server ->
-                _chatState.update { it.copy(mcpEnabled = true) }
+                settingsStore.update { it.copy(mcpEnabled = true) }
                 _snackbarMessage.value = "Connected ${server.name} (${server.tools.size} tools)"
             }.onFailure { err ->
                 _snackbarMessage.value = err.message ?: "Could not connect to MCP server"

@@ -16,8 +16,8 @@ class AppContainer(application: Application) {
     val hardwareProfile: DeviceHardwareProfile = DeviceHardwareProfile.detect(application)
     val database: LocalSideDatabase = LocalSideDatabase(application)
     val settingsStore: SettingsStore = SettingsStore(application)
-    val webSearchClient: WebSearchClient = WebSearchClient()
-    val mcpManager: McpManager = McpManager(application, hardwareProfile)
+    val webSearchClient: WebSearchClient = WebSearchClient(application)
+    val mcpManager: McpManager = McpManager(application, hardwareProfile, webSearchClient, settingsStore)
     val modelRepository: ModelRepository = ModelRepository(
         context = application,
         hardwareProfile = hardwareProfile,

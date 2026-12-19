@@ -1,5 +1,6 @@
 package com.localside.ai.search
 
+import android.content.Context
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -7,13 +8,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.ln
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,6 +37,13 @@ data class WebSearchResult(
     val providerName: String,
     val pagesReadCount: Int = 0
 )
+
+enum class SearchIntent {
+    NEWS,
+    TRAVEL_CULTURE,
+    CODING_TECH,
+    GENERAL
+}
 
 object WebSourceSerializer {
     fun toJson(sources: List<WebSource>): String {
@@ -74,16 +86,30 @@ object WebSourceSerializer {
 }
 
 /**
- * Privacy-respecting, opt-in live web & breaking-news grounding client for local LLMs.
+ * FTC-Search: DonSeTch-inspired, privacy-respecting local meta-search & deep page reader
+ * engineered for on-device Android LLMs.
  *
  * Pipeline:
- * 1. Detects real-time news queries and fetches live RSS feeds (BBC World, Al Jazeera, NPR, Google News)
- *    instead of getting stuck on generic news homepage directory links.
- * 2. For general web queries, queries custom SearXNG (if set), DuckDuckGo HTML Lite, or Wikipedia.
- * 3. Fetches and extracts readable article paragraphs in parallel from top source URLs so the
- *    on-device LLM can synthesize actual facts and headlines rather than repeating website names.
+ * 1. Conversational follow-up query rewriting + SearchIntent planning (NEWS, TRAVEL_CULTURE,
+ *    CODING_TECH, GENERAL).
+ * 2. Multi-engine parallel fan-out:
+ *    - Zero-key default: DuckDuckGo HTML Lite + Bing RSS + intent-specific sources
+ *      (Live World RSS for news; Wikivoyage + Wikipedia for travel/culture;
+ *      StackOverflow + GitHub + Wikipedia for coding/tech).
+ *    - Optional BYOK APIs when configured in Settings: Tavily, Brave Web Search, or SearXNG.
+ * 3. Reciprocal Rank Fusion (RRF) + offline BM25+ reranking across merged indexes.
+ * 4. Two-tier deep page reader with local LRU block cache ([SearchHostMemory]):
+ *    - Tier 1: Fast OkHttp fetch + [HtmlBlockExtractor] structured block & BM25+ passage selection.
+ *    - Tier 2: Sandboxed off-screen [WebViewPageRenderer] ONLY for legitimate SPA JS shells
+ *      (max 2 per search). CAPTCHAs, bot challenges, login walls, and paywalls are strictly
+ *      skipped with per-host cooldown and never bypassed.
  */
-class WebSearchClient {
+class WebSearchClient(
+    context: Context? = null,
+    private val hostMemory: SearchHostMemory = SearchHostMemory()
+) {
+    private val webViewRenderer: WebViewPageRenderer? = context?.let { WebViewPageRenderer(it) }
+
     private val searchClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -101,6 +127,8 @@ class WebSearchClient {
         customSearxngBaseUrl: String = "",
         maxResults: Int = 5,
         recentUserTurns: List<String> = emptyList(),
+        tavilyApiKey: String = "",
+        braveApiKey: String = "",
         onStatus: ((String) -> Unit)? = null
     ): Result<WebSearchResult> = withContext(Dispatchers.IO) {
         val raw = query.trim()
@@ -110,17 +138,21 @@ class WebSearchClient {
 
         val limit = maxResults.coerceIn(3, 8)
         val contextualQuery = rewriteQueryWithHistory(raw, recentUserTurns)
-        val newsMode = isNewsQuery(contextualQuery)
         val cleanedQuery = cleanSearchQuery(contextualQuery)
+        val intent = classifyIntent(contextualQuery)
 
-        // 1. Live Real-Time News path (RSS feeds + parallel article extraction)
-        if (newsMode) {
+        // 1. Live Real-Time News path (RSS feeds + query-focused article reading)
+        if (intent == SearchIntent.NEWS) {
             onStatus?.invoke("Fetching live news headlines...")
             val topic = extractNewsTopic(contextualQuery)
             val newsSources = fetchLiveNews(topic = topic, limit = limit)
             if (newsSources.isNotEmpty()) {
-                onStatus?.invoke("Reading top news articles...")
-                val enriched = enrichSourcesDeeply(newsSources, targetReadablePages = 4)
+                onStatus?.invoke("Deep-reading top news articles...")
+                val enriched = enrichSourcesDeeply(
+                    sources = newsSources,
+                    focusQuery = cleanedQuery,
+                    targetReadablePages = 4
+                )
                 val readCount = enriched.count { it.pageExcerpt.isNotBlank() }
                 return@withContext Result.success(
                     WebSearchResult(
@@ -133,80 +165,144 @@ class WebSearchClient {
             }
         }
 
-        val travelOrCultureMode = isTravelOrCultureQuery(cleanedQuery)
+        // 2. Optional BYOK providers (Tavily, Brave Search, SearXNG) when configured in Settings
+        val tavilyKey = tavilyApiKey.trim()
+        val braveKey = braveApiKey.trim()
+        val searxUrl = customSearxngBaseUrl.trim()
+        val hasByok = tavilyKey.isNotEmpty() ||
+            braveKey.isNotEmpty() ||
+            searxUrl.startsWith("https://") ||
+            searxUrl.startsWith("http://")
 
-        // 2. Custom SearXNG instance if configured
-        val customUrl = customSearxngBaseUrl.trim()
-        if (customUrl.startsWith("https://") || customUrl.startsWith("http://")) {
-            onStatus?.invoke("Searching SearXNG for \"$cleanedQuery\"...")
-            val searx = runCatching { querySearxng(customUrl, cleanedQuery, limit + 5) }.getOrNull()
-            if (!searx.isNullOrEmpty()) {
-                onStatus?.invoke("Deep-reading top guides & articles...")
-                val merged = mergeWithReferenceGuides(
-                    primary = prioritizeReadableSources(searx),
+        if (hasByok) {
+            val byokLists = mutableListOf<List<WebSource>>()
+            val usedLabels = mutableListOf<String>()
+
+            coroutineScope {
+                val tavilyDeferred = if (tavilyKey.isNotEmpty()) {
+                    onStatus?.invoke("Searching Tavily for \"$cleanedQuery\"...")
+                    async(Dispatchers.IO) {
+                        runCatching { queryTavily(tavilyKey, cleanedQuery, limit + 3) }.getOrDefault(emptyList())
+                    }
+                } else null
+
+                val braveDeferred = if (braveKey.isNotEmpty()) {
+                    onStatus?.invoke("Searching Brave for \"$cleanedQuery\"...")
+                    async(Dispatchers.IO) {
+                        runCatching { queryBraveSearch(braveKey, cleanedQuery, limit + 4) }.getOrDefault(emptyList())
+                    }
+                } else null
+
+                val searxDeferred = if (searxUrl.startsWith("https://") || searxUrl.startsWith("http://")) {
+                    onStatus?.invoke("Searching SearXNG for \"$cleanedQuery\"...")
+                    async(Dispatchers.IO) {
+                        runCatching { querySearxng(searxUrl, cleanedQuery, limit + 4) }.getOrDefault(emptyList())
+                    }
+                } else null
+
+                val refDeferred = async(Dispatchers.IO) {
+                    fetchIntentReferenceSources(cleanedQuery, intent)
+                }
+
+                tavilyDeferred?.await()?.takeIf { it.isNotEmpty() }?.let {
+                    byokLists += it
+                    usedLabels += "Tavily"
+                }
+                braveDeferred?.await()?.takeIf { it.isNotEmpty() }?.let {
+                    byokLists += it
+                    usedLabels += "Brave"
+                }
+                searxDeferred?.await()?.takeIf { it.isNotEmpty() }?.let {
+                    byokLists += it
+                    usedLabels += "SearXNG"
+                }
+                val refs = refDeferred.await()
+                if (refs.isNotEmpty()) byokLists += refs
+            }
+
+            if (byokLists.isNotEmpty()) {
+                val fused = fuseAndRankResults(
+                    resultLists = byokLists,
                     query = cleanedQuery,
-                    enableTravelGuides = travelOrCultureMode,
-                    limit = limit
+                    hostMemory = hostMemory,
+                    limit = limit + 3
                 )
-                val enriched = enrichSourcesDeeply(merged, targetReadablePages = 4)
+                onStatus?.invoke("Deep-reading top pages & extracting focused passages...")
+                val enriched = enrichSourcesDeeply(
+                    sources = fused,
+                    focusQuery = cleanedQuery,
+                    targetReadablePages = 4
+                )
+                val ordered = sortByEvidenceDepth(enriched).take(limit)
                 return@withContext Result.success(
                     WebSearchResult(
                         query = cleanedQuery,
-                        sources = enriched.take(limit),
-                        providerName = "SearXNG Deep Read",
-                        pagesReadCount = enriched.take(limit).count { it.pageExcerpt.isNotBlank() }
+                        sources = ordered,
+                        providerName = usedLabels.joinToString("+").ifBlank { "FTC-Search" },
+                        pagesReadCount = ordered.count { it.pageExcerpt.isNotBlank() }
                     )
                 )
             }
         }
 
-        // 3. Free zero-key DuckDuckGo HTML Lite + Wikivoyage/Wikipedia deep reading
-        onStatus?.invoke("Searching web for \"$cleanedQuery\"...")
-        val ddgCandidates = runCatching { queryDuckDuckGoHtml(cleanedQuery, limit + 6) }.getOrNull().orEmpty()
-        val prioritizedDdg = prioritizeReadableSources(ddgCandidates)
+        // 3. Zero-key FTC-Search multi-index fan-out (DDG + Bing RSS + intent reference indexes)
+        val statusLabel = when (intent) {
+            SearchIntent.TRAVEL_CULTURE -> "Searching web, Wikivoyage & guides for \"$cleanedQuery\"..."
+            SearchIntent.CODING_TECH -> "Searching web, StackOverflow & GitHub for \"$cleanedQuery\"..."
+            else -> "Multi-engine search for \"$cleanedQuery\"..."
+        }
+        onStatus?.invoke(statusLabel)
 
-        val combined = if (prioritizedDdg.isNotEmpty() || travelOrCultureMode) {
-            onStatus?.invoke(
-                if (travelOrCultureMode) {
-                    "Deep-reading guides, Wikivoyage & local articles..."
-                } else {
-                    "Deep-reading top web pages..."
-                }
-            )
-            mergeWithReferenceGuides(
-                primary = prioritizedDdg,
-                query = cleanedQuery,
-                enableTravelGuides = travelOrCultureMode,
-                limit = limit + 2
-            )
-        } else {
-            emptyList()
+        val candidateLists = coroutineScope {
+            val ddgDeferred = async(Dispatchers.IO) {
+                runCatching { queryDuckDuckGoHtml(cleanedQuery, limit + 5) }.getOrDefault(emptyList())
+            }
+            val bingDeferred = async(Dispatchers.IO) {
+                runCatching { queryBingRss(cleanedQuery, limit + 5) }.getOrDefault(emptyList())
+            }
+            val refDeferred = async(Dispatchers.IO) {
+                fetchIntentReferenceSources(cleanedQuery, intent)
+            }
+            listOf(ddgDeferred.await(), bingDeferred.await(), refDeferred.await())
+                .filter { it.isNotEmpty() }
         }
 
-        if (combined.isNotEmpty()) {
-            val enriched = enrichSourcesDeeply(combined, targetReadablePages = 4)
-            // Keep pages with rich extracted content first so the LLM gets concrete details
-            val ordered = enriched
-                .sortedByDescending { src ->
-                    when {
-                        src.pageExcerpt.length >= 250 -> 3
-                        src.pageExcerpt.isNotBlank() -> 2
-                        !isLowValueAggregatorDomain(src.domain) -> 1
-                        else -> 0
-                    }
+        if (candidateLists.isNotEmpty()) {
+            val fused = fuseAndRankResults(
+                resultLists = candidateLists,
+                query = cleanedQuery,
+                hostMemory = hostMemory,
+                limit = limit + 4
+            )
+            onStatus?.invoke(
+                when (intent) {
+                    SearchIntent.TRAVEL_CULTURE -> "Deep-reading guides, Wikivoyage & local pages..."
+                    SearchIntent.CODING_TECH -> "Deep-reading docs, answers & code blocks..."
+                    else -> "Deep-reading top pages with BM25+ focus..."
                 }
-                .take(limit)
+            )
+            val enriched = enrichSourcesDeeply(
+                sources = fused,
+                focusQuery = cleanedQuery,
+                targetReadablePages = 4
+            )
+            val ordered = sortByEvidenceDepth(enriched).take(limit)
+            val providerTag = when (intent) {
+                SearchIntent.TRAVEL_CULTURE -> "FTC-Search · Guides"
+                SearchIntent.CODING_TECH -> "FTC-Search · Dev"
+                else -> "FTC-Search"
+            }
             return@withContext Result.success(
                 WebSearchResult(
                     query = cleanedQuery,
                     sources = ordered,
-                    providerName = if (travelOrCultureMode) "Deep Web + Guides" else "Deep Web",
+                    providerName = providerTag,
                     pagesReadCount = ordered.count { it.pageExcerpt.isNotBlank() }
                 )
             )
         }
 
-        // 4. Wikipedia Search API fallback + full extract reading
+        // 4. Wikipedia API fallback + full extract reading
         onStatus?.invoke("Reading Wikipedia articles...")
         val wiki = runCatching { queryWikipediaWithExtracts(cleanedQuery, limit.coerceAtMost(4)) }.getOrNull()
         if (!wiki.isNullOrEmpty()) {
@@ -223,43 +319,75 @@ class WebSearchClient {
         Result.failure(IllegalStateException("Web search unavailable right now (check internet connection)."))
     }
 
-    private suspend fun mergeWithReferenceGuides(
-        primary: List<WebSource>,
+    /**
+     * Public focused page reader for built-in MCP `fetch_webpage` tool.
+     * Uses the exact same LRU cache, Tier-1 structured block extractor, BM25+ passage selector,
+     * and safe Tier-2 SPA WebView renderer as FTC-Search.
+     */
+    suspend fun readUrlFocused(
+        url: String,
+        focusQuery: String = "",
+        maxChars: Int = 1800
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleaned = url.trim()
+        if (!cleaned.startsWith("http://") && !cleaned.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("URL must start with http:// or https://"))
+        }
+        val domain = extractDomain(cleaned)
+        if (hostMemory.isHostBlocked(domain)) {
+            return@withContext Result.failure(
+                IllegalStateException("$domain returned a bot challenge or access block recently and was skipped.")
+            )
+        }
+        val text = fetchFocusedPageExcerpt(
+            url = cleaned,
+            focusQuery = focusQuery,
+            maxChars = maxChars,
+            webViewBudget = AtomicInteger(1)
+        )
+        if (text.isBlank()) {
+            Result.failure(IllegalStateException("Could not extract readable content from $cleaned (site may require sign-in or block automated requests)."))
+        } else {
+            Result.success(text)
+        }
+    }
+
+    private suspend fun fetchIntentReferenceSources(
         query: String,
-        enableTravelGuides: Boolean,
-        limit: Int
+        intent: SearchIntent
     ): List<WebSource> = coroutineScope {
-        if (!enableTravelGuides) return@coroutineScope primary.take(limit + 3)
-
-        val wikivoyageDeferred = async(Dispatchers.IO) {
-            runCatching { queryWikivoyageGuide(query) }.getOrNull()
+        when (intent) {
+            SearchIntent.TRAVEL_CULTURE -> {
+                val wv = async(Dispatchers.IO) { runCatching { queryWikivoyageGuide(query) }.getOrNull() }
+                val wp = async(Dispatchers.IO) { runCatching { queryWikipediaWithExtracts(query, 2) }.getOrDefault(emptyList()) }
+                buildList {
+                    wv.await()?.let { add(it) }
+                    addAll(wp.await())
+                }
+            }
+            SearchIntent.CODING_TECH -> {
+                val so = async(Dispatchers.IO) { runCatching { queryStackOverflow(query, 3) }.getOrDefault(emptyList()) }
+                val gh = async(Dispatchers.IO) { runCatching { queryGitHubRepos(query, 2) }.getOrDefault(emptyList()) }
+                val wp = async(Dispatchers.IO) { runCatching { queryWikipediaWithExtracts(query, 1) }.getOrDefault(emptyList()) }
+                buildList {
+                    addAll(so.await())
+                    addAll(gh.await())
+                    addAll(wp.await())
+                }
+            }
+            else -> emptyList()
         }
-        val wikiDeferred = async(Dispatchers.IO) {
-            runCatching { queryWikipediaWithExtracts(query, 2) }.getOrDefault(emptyList())
-        }
+    }
 
-        val guide = wikivoyageDeferred.await()
-        val wikiArticles = wikiDeferred.await()
-
-        val out = mutableListOf<WebSource>()
-        val seenUrls = mutableSetOf<String>()
-        fun addUnique(src: WebSource) {
-            if (seenUrls.add(src.url.lowercase(Locale.US))) {
-                out += src
+    private fun sortByEvidenceDepth(sources: List<WebSource>): List<WebSource> {
+        return sources.sortedByDescending { src ->
+            when {
+                src.pageExcerpt.length >= 260 -> 3
+                src.pageExcerpt.isNotBlank() -> 2
+                !isLowValueAggregatorDomain(src.domain) -> 1
+                else -> 0
             }
         }
-
-        // Place curated Wikivoyage guide (already extracted cleanly!) right near the top
-        if (guide != null) addUnique(guide)
-        // Interleave top editorial web articles
-        primary.filterNot { isLowValueAggregatorDomain(it.domain) }.take(limit + 2).forEach { addUnique(it) }
-        // Add Wikipedia extracts for historical/museum depth
-        wikiArticles.forEach { addUnique(it) }
-        // Only fall back to aggregator results if we still have very few sources
-        if (out.size < 3) {
-            primary.take(limit).forEach { addUnique(it) }
-        }
-        out
     }
 
     /**
@@ -331,6 +459,194 @@ class WebSearchClient {
                 }
             }.getOrDefault("")
             if (excerpt.isNotBlank()) src.copy(pageExcerpt = excerpt) else src
+        }
+    }
+
+    /**
+     * Zero-key StackOverflow search via StackExchange API v2.3 for programming & debugging queries.
+     */
+    private fun queryStackOverflow(query: String, limit: Int): List<WebSource> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=$encoded&site=stackoverflow&pagesize=$limit&accepted=True"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+
+        searchClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
+            val items = JSONObject(res.body?.string().orEmpty()).optJSONArray("items") ?: return emptyList()
+            return buildList {
+                for (i in 0 until minOf(items.length(), limit)) {
+                    val obj = items.optJSONObject(i) ?: continue
+                    val title = cleanHtml(obj.optString("title"))
+                    val link = obj.optString("link")
+                    val score = obj.optInt("score", 0)
+                    val answerCount = obj.optInt("answer_count", 0)
+                    val tagsArr = obj.optJSONArray("tags")
+                    val tags = buildList {
+                        if (tagsArr != null) {
+                            for (t in 0 until minOf(tagsArr.length(), 4)) {
+                                add(tagsArr.optString(t))
+                            }
+                        }
+                    }.joinToString(", ")
+                    if (title.isNotBlank() && link.startsWith("http")) {
+                        add(
+                            WebSource(
+                                title = title,
+                                url = link,
+                                snippet = "StackOverflow · Score $score · $answerCount answers${if (tags.isNotBlank()) " · Tags: $tags" else ""}",
+                                domain = "stackoverflow.com"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Zero-key GitHub repository search for libraries, frameworks, and open-source tools.
+     */
+    private fun queryGitHubRepos(query: String, limit: Int): List<WebSource> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://api.github.com/search/repositories?q=$encoded&sort=stars&order=desc&per_page=$limit"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "FTC-AI-Android/1.2")
+            .header("Accept", "application/vnd.github+json")
+            .build()
+
+        searchClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
+            val items = JSONObject(res.body?.string().orEmpty()).optJSONArray("items") ?: return emptyList()
+            return buildList {
+                for (i in 0 until minOf(items.length(), limit)) {
+                    val obj = items.optJSONObject(i) ?: continue
+                    val fullName = obj.optString("full_name")
+                    val htmlUrl = obj.optString("html_url")
+                    val desc = cleanHtml(obj.optString("description")).take(240)
+                    val stars = obj.optInt("stargazers_count", 0)
+                    val lang = obj.optString("language").ifBlank { "Multi" }
+                    if (fullName.isNotBlank() && htmlUrl.startsWith("http")) {
+                        val summary = "GitHub ($lang · $stars stars): $desc".trim()
+                        add(
+                            WebSource(
+                                title = fullName,
+                                url = htmlUrl,
+                                snippet = summary,
+                                domain = "github.com",
+                                pageExcerpt = if (desc.length >= 40) summary else ""
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Zero-key Bing Search RSS feed — fast, structured XML index with zero JavaScript required.
+     */
+    private fun queryBingRss(query: String, limit: Int): List<WebSource> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val req = Request.Builder()
+            .url("https://www.bing.com/search?q=$encoded&format=rss&count=$limit")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/rss+xml, application/xml, text/xml;q=0.9")
+            .build()
+
+        searchClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
+            val xml = res.body?.string().orEmpty()
+            return parseBingRssXml(xml, limit)
+        }
+    }
+
+    /**
+     * Optional BYOK Tavily Search API (high-signal search + clean page excerpts).
+     */
+    private fun queryTavily(apiKey: String, query: String, limit: Int): List<WebSource> {
+        val payload = JSONObject().apply {
+            put("api_key", apiKey)
+            put("query", query)
+            put("search_depth", "advanced")
+            put("max_results", limit.coerceIn(3, 10))
+            put("include_answer", false)
+            put("include_raw_content", false)
+        }.toString()
+
+        val req = Request.Builder()
+            .url("https://api.tavily.com/search")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        searchClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
+            val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("results") ?: return emptyList()
+            return buildList {
+                for (i in 0 until minOf(arr.length(), limit)) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = cleanHtml(obj.optString("title"))
+                    val link = obj.optString("url")
+                    val content = cleanHtml(obj.optString("content"))
+                    if (title.isNotBlank() && link.startsWith("http")) {
+                        add(
+                            WebSource(
+                                title = title,
+                                url = link,
+                                snippet = content.take(300),
+                                domain = extractDomain(link),
+                                pageExcerpt = if (content.length >= 160) content.take(MAX_EXCERPT_CHARS) else ""
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Optional BYOK Brave Web Search API (independent web index).
+     */
+    private fun queryBraveSearch(apiKey: String, query: String, limit: Int): List<WebSource> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://api.search.brave.com/res/v1/web/search?q=$encoded&count=${limit.coerceIn(3, 10)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", apiKey)
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        searchClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
+            val results = JSONObject(res.body?.string().orEmpty())
+                .optJSONObject("web")
+                ?.optJSONArray("results") ?: return emptyList()
+            return buildList {
+                for (i in 0 until minOf(results.length(), limit)) {
+                    val obj = results.optJSONObject(i) ?: continue
+                    val title = cleanHtml(obj.optString("title"))
+                    val link = obj.optString("url")
+                    val desc = cleanHtml(obj.optString("description"))
+                    val age = cleanHtml(obj.optString("age"))
+                    if (title.isNotBlank() && link.startsWith("http")) {
+                        add(
+                            WebSource(
+                                title = title,
+                                url = link,
+                                snippet = desc.take(320),
+                                domain = extractDomain(link),
+                                publishedAt = age.take(28)
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -408,11 +724,12 @@ class WebSearchClient {
     }
 
     /**
-     * Reads candidate pages in parallel (skipping already-enriched guides and blocked aggregator walls)
-     * so we reliably obtain [targetReadablePages] content-rich extracts even when some sites return 403.
+     * Reads candidate pages in parallel using two-tier extraction + local LRU cache + per-host
+     * cooldown memory so we reliably extract focused passages from [targetReadablePages] pages.
      */
     private suspend fun enrichSourcesDeeply(
         sources: List<WebSource>,
+        focusQuery: String,
         targetReadablePages: Int = 4
     ): List<WebSource> = coroutineScope {
         if (sources.isEmpty()) return@coroutineScope sources
@@ -420,21 +737,30 @@ class WebSearchClient {
         val alreadyEnrichedCount = sources.count { it.pageExcerpt.length >= 160 }
         val needed = (targetReadablePages - alreadyEnrichedCount).coerceAtLeast(1)
 
-        // Probe up to (needed * 2) candidate pages in parallel so 403/Cloudflare misses still yield rich results
         val candidateIndices = sources.indices
             .filter { idx ->
                 val src = sources[idx]
                 src.pageExcerpt.isBlank() &&
                     isReadableArticleUrl(src.url) &&
-                    !isLowValueAggregatorDomain(src.domain)
+                    !isLowValueAggregatorDomain(src.domain) &&
+                    !hostMemory.isHostBlocked(src.domain)
             }
             .take((needed * 2).coerceAtMost(8))
 
         if (candidateIndices.isEmpty()) return@coroutineScope sources
 
+        val webViewBudget = AtomicInteger(MAX_WEBVIEW_PAGES_PER_SEARCH)
+
         val fetchedByIndex = candidateIndices.map { idx ->
             async(Dispatchers.IO) {
-                val excerpt = runCatching { fetchPageExcerpt(sources[idx].url) }.getOrDefault("")
+                val excerpt = runCatching {
+                    fetchFocusedPageExcerpt(
+                        url = sources[idx].url,
+                        focusQuery = focusQuery,
+                        maxChars = MAX_EXCERPT_CHARS,
+                        webViewBudget = webViewBudget
+                    )
+                }.getOrDefault("")
                 idx to excerpt
             }
         }.awaitAll().toMap()
@@ -449,7 +775,37 @@ class WebSearchClient {
         }
     }
 
-    private fun fetchPageExcerpt(url: String): String {
+    /**
+     * Two-tier page reader:
+     * 0. Local LRU block cache check (instant BM25+ re-ranking for the current query).
+     * 1. Fast OkHttp fetch + [HtmlBlockExtractor] + [PageClassification] check.
+     * 2. If (and ONLY if) the page is a legitimate `JS_SHELL` (never `BLOCKED_OR_CHALLENGE`),
+     *    renders the SPA DOM safely in [WebViewPageRenderer] within [webViewBudget].
+     */
+    private suspend fun fetchFocusedPageExcerpt(
+        url: String,
+        focusQuery: String,
+        maxChars: Int,
+        webViewBudget: AtomicInteger
+    ): String {
+        val domain = extractDomain(url)
+
+        // 0. Check local LRU block cache first
+        hostMemory.getCachedPage(url)?.let { cached ->
+            return HtmlBlockExtractor.selectFocusedPassages(cached.blocks, focusQuery, maxChars)
+        }
+
+        if (hostMemory.isHostBlocked(domain)) return ""
+
+        // If host is known to be a legitimate SPA that requires WebView, try WebView directly if budget allows
+        if (hostMemory.getHostMode(domain) == HostMode.PREFER_WEBVIEW &&
+            webViewRenderer != null &&
+            webViewBudget.getAndDecrement() > 0
+        ) {
+            return renderAndExtractWithWebView(url, domain, focusQuery, maxChars)
+        }
+
+        // 1. Tier-1 fast HTTP fetch
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -457,15 +813,75 @@ class WebSearchClient {
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
 
-        pageReaderClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return ""
-            val contentType = res.header("Content-Type").orEmpty().lowercase(Locale.US)
-            if (contentType.isNotBlank() && !contentType.contains("html") && !contentType.contains("text")) {
-                return ""
+        val (httpCode, rawHtml) = try {
+            pageReaderClient.newCall(req).execute().use { res ->
+                val code = res.code
+                if (code == 401 || code == 403 || code == 429 || code == 451) {
+                    hostMemory.recordBlocked(domain)
+                    return ""
+                }
+                if (!res.isSuccessful) return ""
+                val contentType = res.header("Content-Type").orEmpty().lowercase(Locale.US)
+                if (contentType.isNotBlank() && !contentType.contains("html") && !contentType.contains("text")) {
+                    return ""
+                }
+                val body = res.body ?: return ""
+                code to readBoundedUtf8(body.byteStream(), maxBytes = MAX_PAGE_BYTES)
             }
-            val body = res.body ?: return ""
-            val rawHtml = readBoundedUtf8(body.byteStream(), maxBytes = MAX_PAGE_BYTES)
-            return extractReadableText(rawHtml, maxChars = MAX_EXCERPT_CHARS)
+        } catch (_: Throwable) {
+            return ""
+        }
+
+        val blocks = HtmlBlockExtractor.extractBlocks(rawHtml)
+        val joinedText = blocks.joinToString(" ") { it.text }
+        val classification = HtmlBlockExtractor.classifyPageResponse(httpCode, rawHtml, joinedText)
+
+        return when (classification) {
+            PageClassification.BLOCKED_OR_CHALLENGE -> {
+                // Strictly respect bot/CAPTCHA/paywall blocks — record cooldown and move on
+                hostMemory.recordBlocked(domain)
+                ""
+            }
+            PageClassification.CONTENT_OK -> {
+                hostMemory.recordHttpSuccess(domain)
+                hostMemory.putCachedPage(url, blocks)
+                HtmlBlockExtractor.selectFocusedPassages(blocks, focusQuery, maxChars)
+            }
+            PageClassification.JS_SHELL -> {
+                // Tier-2 escalation ONLY for legitimate JS-rendered SPAs
+                if (webViewRenderer != null && webViewBudget.getAndDecrement() > 0) {
+                    renderAndExtractWithWebView(url, domain, focusQuery, maxChars)
+                } else {
+                    ""
+                }
+            }
+            PageClassification.EMPTY -> ""
+        }
+    }
+
+    private suspend fun renderAndExtractWithWebView(
+        url: String,
+        domain: String,
+        focusQuery: String,
+        maxChars: Int
+    ): String {
+        val renderer = webViewRenderer ?: return ""
+        return when (val result = renderer.renderSpaPage(url)) {
+            is WebViewRenderResult.RenderedHtml -> {
+                val blocks = HtmlBlockExtractor.extractBlocks(result.html)
+                if (blocks.isNotEmpty()) {
+                    hostMemory.recordPreferWebView(domain)
+                    hostMemory.putCachedPage(url, blocks)
+                    HtmlBlockExtractor.selectFocusedPassages(blocks, focusQuery, maxChars)
+                } else {
+                    ""
+                }
+            }
+            WebViewRenderResult.BlockedOrChallenge -> {
+                hostMemory.recordBlocked(domain)
+                ""
+            }
+            WebViewRenderResult.Unavailable -> ""
         }
     }
 
@@ -575,8 +991,9 @@ class WebSearchClient {
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 16; Pixel 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
         private const val MAX_PAGE_BYTES = 450 * 1024
-        private const val MAX_EXCERPT_CHARS = 850
-        private const val MAX_TOTAL_GROUNDING_CHARS = 3600
+        private const val MAX_EXCERPT_CHARS = 920
+        private const val MAX_TOTAL_GROUNDING_CHARS = 3800
+        private const val MAX_WEBVIEW_PAGES_PER_SEARCH = 2
 
         private val LOW_VALUE_AGGREGATOR_DOMAINS = setOf(
             "zomato.com", "swiggy.com", "tripadvisor.com", "tripadvisor.in", "yelp.com",
@@ -598,28 +1015,16 @@ class WebSearchClient {
             """<item\b[^>]*>(.*?)</item>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
-        private val JSON_LD_REGEX = Regex(
-            """<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-        private val STRIP_NOISE_REGEX = Regex(
-            """<(script|style|noscript|svg|nav|header|footer|aside|form|iframe)\b[^>]*>.*?</\1>|<!--.*?-->""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-        private val ARTICLE_BLOCK_REGEX = Regex(
-            """<(article|main)\b[^>]*>(.*?)</\1>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-        private val READABLE_TAG_REGEX = Regex(
-            """<(h1|h2|h3|h4|p|li|dd)\b[^>]*>(.*?)</\1>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
         private val NEWS_INTENT_REGEX = Regex(
             """\b(breaking\s+news|latest\s+news|world\s+news|top\s+news|live\s+news|news\s+today|today'?s\s+news|headlines|top\s+stories|current\s+events|what\s+happened\s+today|what'?s\s+happening|daily\s+briefing|recent\s+news|global\s+news|news\s+from|in\s+the\s+news)\b""",
             RegexOption.IGNORE_CASE
         )
         private val TRAVEL_OR_CULTURE_REGEX = Regex(
             """\b(restaurant|restaurants|food|eat|dining|cafe|cafes|bistro|cuisine|street\s+food|museum|museums|historical|history|monument|monuments|landmark|landmarks|itinerary|trip|travel|visit|sightseeing|things\s+to\s+do|places\s+to\s+visit|neighborhood|architecture|palace|cathedral|temple|fort|gallery|galleries)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val CODING_TECH_REGEX = Regex(
+            """\b(kotlin|java|python|javascript|typescript|rust|golang|swift|android|jetpack\s+compose|react|next\.?js|docker|kubernetes|git|github|gradle|maven|npm|pip|sql|sqlite|postgres|api|sdk|mcp|litert|tensorflow|pytorch|exception|stacktrace|compiler|error\s+code|nullpointer|coroutine|async|regex|algorithm|refactor|benchmark|debug|library|framework|documentation|docs)\b""",
             RegexOption.IGNORE_CASE
         )
         private val CONVERSATIONAL_PREFIX_REGEX = Regex(
@@ -630,10 +1035,6 @@ class WebSearchClient {
             """\b(provide|give|tell|show|find|me|with|some|the|a|an|breaking|latest|live|real[\s-]?time|current|recent|top|world|global|international|news|headlines|stories|updates|events|from|around|across|of|in|on|about|for|today|today'?s|right|now|what|happened|is|are|happening|please|can|you|could)\b""",
             RegexOption.IGNORE_CASE
         )
-        private val BOILERPLATE_REGEX = Regex(
-            """^(accept\s+all|manage\s+cookies|we\s+use\s+cookies|sign\s+in|log\s+in|subscribe|advertisement|skip\s+to\s+content|all\s+rights\s+reserved|copyright\s+\d|follow\s+us|share\s+this|read\s+more|privacy\s+policy|terms\s+of\s+use|cookie\s+policy)""",
-            RegexOption.IGNORE_CASE
-        )
         private val PLACE_PREPOSITION_REGEX = Regex(
             """\b(?:in|to|of|for|around|near|visiting|visit|explore)\s+([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){0,2})\b"""
         )
@@ -642,6 +1043,13 @@ class WebSearchClient {
             "Good", "Best", "Top", "Great", "Local", "Food", "Restaurants", "Museums", "History",
             "Historical", "Trip", "Day", "Days", "Week", "Plan", "Guide", "Please", "Can", "Could"
         )
+
+        internal fun classifyIntent(query: String): SearchIntent = when {
+            isNewsQuery(query) -> SearchIntent.NEWS
+            isTravelOrCultureQuery(query) -> SearchIntent.TRAVEL_CULTURE
+            isCodingOrTechQuery(query) -> SearchIntent.CODING_TECH
+            else -> SearchIntent.GENERAL
+        }
 
         internal fun isNewsQuery(query: String): Boolean {
             val trimmed = query.trim()
@@ -657,6 +1065,10 @@ class WebSearchClient {
             return TRAVEL_OR_CULTURE_REGEX.containsMatchIn(query)
         }
 
+        internal fun isCodingOrTechQuery(query: String): Boolean {
+            return CODING_TECH_REGEX.containsMatchIn(query)
+        }
+
         internal fun isLowValueAggregatorDomain(domain: String): Boolean {
             val d = domain.lowercase(Locale.US).removePrefix("www.")
             return LOW_VALUE_AGGREGATOR_DOMAINS.any { blocked ->
@@ -668,6 +1080,133 @@ class WebSearchClient {
             val editorial = sources.filterNot { isLowValueAggregatorDomain(it.domain) }
             val aggregators = sources.filter { isLowValueAggregatorDomain(it.domain) }
             return editorial + aggregators
+        }
+
+        /**
+         * Reciprocal Rank Fusion (RRF) + offline BM25+ reranker across multiple independent
+         * search indexes. Deduplicates normalized URLs, rewards multi-engine consensus,
+         * boosts pre-extracted reference guides, and demotes aggregators & blocked hosts.
+         */
+        internal fun fuseAndRankResults(
+            resultLists: List<List<WebSource>>,
+            query: String,
+            hostMemory: SearchHostMemory? = null,
+            limit: Int = 8
+        ): List<WebSource> {
+            val rrfK = 60.0
+            data class FusedEntry(
+                var bestSource: WebSource,
+                var rrfScore: Double = 0.0,
+                var hitCount: Int = 0
+            )
+
+            val byUrl = LinkedHashMap<String, FusedEntry>()
+            for (list in resultLists) {
+                list.forEachIndexed { rank, src ->
+                    val normUrl = SearchHostMemory.normalizeUrl(src.url)
+                    if (normUrl.isBlank()) return@forEachIndexed
+                    val entry = byUrl.getOrPut(normUrl) { FusedEntry(src) }
+                    entry.rrfScore += 1.0 / (rrfK + rank + 1.0)
+                    entry.hitCount += 1
+                    // Prefer whichever version has a richer excerpt or snippet
+                    if (src.pageExcerpt.length > entry.bestSource.pageExcerpt.length ||
+                        (entry.bestSource.pageExcerpt.isBlank() && src.snippet.length > entry.bestSource.snippet.length)
+                    ) {
+                        entry.bestSource = src
+                    }
+                }
+            }
+
+            if (byUrl.isEmpty()) return emptyList()
+
+            val entries = byUrl.values.toList()
+            val queryTokens = HtmlBlockExtractor.tokenize(query).toSet()
+            val docTokensList = entries.map { e ->
+                HtmlBlockExtractor.tokenize("${e.bestSource.title} ${e.bestSource.snippet}")
+            }
+            val avgLen = docTokensList.map { it.size }.average().coerceAtLeast(1.0)
+            val nDocs = entries.size.toDouble()
+            val dfMap = queryTokens.associateWith { qt -> docTokensList.count { it.contains(qt) } }
+
+            val scored = entries.mapIndexed { idx, entry ->
+                val src = entry.bestSource
+                val docToks = docTokensList[idx]
+                val tfMap = docToks.groupingBy { it }.eachCount()
+                val docLen = docToks.size.coerceAtLeast(1).toDouble()
+
+                var bm25 = 0.0
+                for (qt in queryTokens) {
+                    val tf = tfMap[qt]?.toDouble() ?: 0.0
+                    if (tf > 0.0) {
+                        val df = (dfMap[qt] ?: 0).toDouble()
+                        val idf = ln(1.0 + (nDocs - df + 0.5) / (df + 0.5))
+                        val tfNorm = ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * (docLen / avgLen)))) + 0.5
+                        bm25 += idf * tfNorm
+                    }
+                }
+
+                // Scale RRF into comparable range with BM25+
+                var totalScore = (entry.rrfScore * 120.0) + (bm25 * 0.45)
+
+                // Multi-engine consensus bonus
+                if (entry.hitCount >= 2) {
+                    totalScore += 1.2 * (entry.hitCount - 1)
+                }
+
+                // Curated reference bonus (Wikivoyage/Wikipedia/Tavily already-extracted content)
+                if (src.pageExcerpt.length >= 160) {
+                    totalScore += 1.4
+                }
+                if (src.domain.contains("wikivoyage.org") || src.domain.contains("stackoverflow.com")) {
+                    totalScore += 0.6
+                }
+
+                // Penalties for blocked hosts and low-value directory aggregators
+                if (hostMemory?.isHostBlocked(src.domain) == true) {
+                    totalScore -= 6.0
+                }
+                if (isLowValueAggregatorDomain(src.domain)) {
+                    totalScore -= 4.5
+                }
+
+                src to totalScore
+            }
+
+            return scored
+                .sortedByDescending { it.second }
+                .map { it.first }
+                .take(limit)
+        }
+
+        internal fun parseBingRssXml(xml: String, limit: Int = 8): List<WebSource> {
+            val out = mutableListOf<WebSource>()
+            for (match in RSS_ITEM_REGEX.findAll(xml)) {
+                if (out.size >= limit) break
+                val block = match.groupValues[1]
+                val title = cleanHtml(extractXmlTag(block, "title"))
+                val rawLink = extractXmlTag(block, "link").trim()
+                val desc = cleanHtml(extractXmlTag(block, "description"))
+                val link = unwrapBingUrl(rawLink)
+                if (title.isBlank() || !link.startsWith("http")) continue
+                out += WebSource(
+                    title = title,
+                    url = link,
+                    snippet = desc.take(300),
+                    domain = extractDomain(link)
+                )
+            }
+            return out
+        }
+
+        private fun unwrapBingUrl(rawLink: String): String {
+            val unescaped = rawLink.replace("&amp;", "&")
+            // Bing sometimes wraps links in /ck/a?...&u=a1<base64url> or direct URLs
+            val directMatch = Regex("[?&](?:url|r)=([^&]+)").find(unescaped)
+            if (directMatch != null) {
+                val decoded = runCatching { URLDecoder.decode(directMatch.groupValues[1], "UTF-8") }.getOrNull()
+                if (!decoded.isNullOrBlank() && decoded.startsWith("http")) return decoded
+            }
+            return unescaped
         }
 
         internal fun extractLikelyPlace(text: String): String? {
@@ -703,10 +1242,8 @@ class WebSearchClient {
             if (trimmed.isEmpty() || recentUserTurns.isEmpty()) return trimmed
             if (isNewsQuery(trimmed)) return trimmed
 
-            // If the current query already names a specific place/entity, keep it as-is
             if (extractLikelyPlace(trimmed) != null) return trimmed
 
-            // Find the most recent place/topic anchor from prior user turns
             val anchor = recentUserTurns
                 .asReversed()
                 .firstNotNullOfOrNull { extractLikelyPlace(it) }
@@ -748,7 +1285,6 @@ class WebSearchClient {
                 }
             }
 
-            // Split Wikivoyage plaintext by top-level "== Heading ==" markers
             val sectionRegex = Regex("""(?m)^==\s*([^=]+?)\s*==\s*$""")
             val matches = sectionRegex.findAll(fullExtract).toList()
             if (matches.isEmpty()) {
@@ -795,7 +1331,6 @@ class WebSearchClient {
         internal fun isReadableArticleUrl(url: String): Boolean {
             val lower = url.lowercase(Locale.US)
             if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
-            // Skip Google News encrypted redirect wrappers (RSS item already has headline + publisher + timestamp)
             if (lower.contains("news.google.com/rss/articles")) return false
             if (lower.endsWith(".pdf") || lower.endsWith(".jpg") || lower.endsWith(".png") || lower.endsWith(".mp4")) {
                 return false
@@ -827,7 +1362,6 @@ class WebSearchClient {
                 } else {
                     extractDomain(link).ifBlank { fallbackPublisher }
                 }
-                // Avoid repeating exact title as description (common in Google News RSS)
                 val cleanSnippet = if (description.equals(title, ignoreCase = true) ||
                     description.startsWith(title, ignoreCase = true) && description.length < title.length + 30
                 ) {
@@ -861,7 +1395,6 @@ class WebSearchClient {
 
         private fun formatShortPubDate(raw: String): String {
             if (raw.isBlank()) return ""
-            // Standard RSS pubDate: "Fri, 18 Dec 2026 08:45:00 GMT" -> "18 Dec 2026 08:45 GMT"
             return raw.replace(Regex("^[A-Za-z]{3},\\s*"), "")
                 .replace(Regex(":\\d{2}(\\s+)"), "$1")
                 .trim()
@@ -869,139 +1402,14 @@ class WebSearchClient {
         }
 
         /**
-         * Extracts rich text from HTML including JSON-LD structured entities (restaurants, museums,
-         * item lists) + headings, paragraphs, and list items.
+         * Delegates to [HtmlBlockExtractor] for structured HTML + JSON-LD + table + code extraction.
          */
-        internal fun extractReadableText(html: String, maxChars: Int = MAX_EXCERPT_CHARS): String {
-            if (html.isBlank()) return ""
-
-            val seen = mutableSetOf<String>()
-            val chunks = mutableListOf<String>()
-            var totalLen = 0
-
-            fun appendChunk(rawText: String) {
-                val clean = rawText.replace(Regex("\\s+"), " ").trim()
-                if (clean.length < 18) return
-                if (BOILERPLATE_REGEX.containsMatchIn(clean)) return
-                val key = clean.lowercase(Locale.US).take(60)
-                if (!seen.add(key)) return
-                chunks += clean
-                totalLen += clean.length + 1
-            }
-
-            // 1. Pull structured JSON-LD entities (Restaurant, Museum, TouristAttraction, ItemList)
-            for (m in JSON_LD_REGEX.findAll(html)) {
-                if (totalLen >= maxChars / 2) break
-                val rawJson = m.groupValues[1].trim()
-                extractJsonLdSummary(rawJson).forEach { entry ->
-                    if (totalLen < maxChars / 2) appendChunk(entry)
-                }
-            }
-
-            // 2. Pull readable headings, paragraphs, and list items
-            val noNoise = STRIP_NOISE_REGEX.replace(html, " ")
-            val articleCandidate = ARTICLE_BLOCK_REGEX.find(noNoise)?.groupValues?.getOrNull(2)
-            val scope = if (articleCandidate != null && articleCandidate.length >= 250) {
-                articleCandidate
-            } else {
-                noNoise
-            }
-
-            for (m in READABLE_TAG_REGEX.findAll(scope)) {
-                val tag = m.groupValues[1].lowercase(Locale.US)
-                val text = cleanHtml(m.groupValues[2])
-                val minLen = when {
-                    tag.startsWith("h") -> 14
-                    tag == "li" || tag == "dd" -> 22
-                    else -> 40
-                }
-                if (text.length < minLen) continue
-                appendChunk(text)
-                if (totalLen >= maxChars) break
-            }
-
-            return chunks.joinToString(" ").take(maxChars).trim()
-        }
-
-        private fun extractJsonLdSummary(rawJson: String): List<String> {
-            if (rawJson.isBlank() || rawJson.length > 100_000) return emptyList()
-            val results = mutableListOf<String>()
-
-            fun inspectObj(obj: JSONObject) {
-                val type = obj.opt("@type")?.toString().orEmpty().lowercase(Locale.US)
-                if (type.contains("itemlist")) {
-                    val elements = obj.optJSONArray("itemListElement")
-                    if (elements != null) {
-                        for (i in 0 until minOf(elements.length(), 10)) {
-                            val elem = elements.optJSONObject(i) ?: continue
-                            val item = elem.optJSONObject("item") ?: elem
-                            val name = cleanHtml(item.optString("name"))
-                            val desc = cleanHtml(item.optString("description")).take(120)
-                            if (name.length >= 3) {
-                                results += if (desc.isNotBlank()) "$name — $desc" else name
-                            }
-                        }
-                    }
-                } else if (type.contains("restaurant") ||
-                    type.contains("foodestablishment") ||
-                    type.contains("museum") ||
-                    type.contains("touristattraction") ||
-                    type.contains("place")
-                ) {
-                    val name = cleanHtml(obj.optString("name"))
-                    val desc = cleanHtml(obj.optString("description")).take(140)
-                    val cuisine = cleanHtml(obj.optString("servesCuisine"))
-                    val locality = obj.optJSONObject("address")?.optString("addressLocality").orEmpty()
-                    if (name.length >= 3) {
-                        val details = listOfNotNull(
-                            cuisine.takeIf { it.isNotBlank() },
-                            locality.takeIf { it.isNotBlank() },
-                            desc.takeIf { it.isNotBlank() }
-                        ).joinToString(", ")
-                        results += if (details.isNotBlank()) "$name ($details)" else name
-                    }
-                }
-                obj.optJSONArray("@graph")?.let { graph ->
-                    for (i in 0 until minOf(graph.length(), 12)) {
-                        graph.optJSONObject(i)?.let { inspectObj(it) }
-                    }
-                }
-            }
-
-            val parsedOk = runCatching {
-                val trimmed = rawJson.trim()
-                if (trimmed.startsWith("[")) {
-                    val arr = JSONArray(trimmed)
-                    for (i in 0 until minOf(arr.length(), 6)) {
-                        arr.optJSONObject(i)?.let { inspectObj(it) }
-                    }
-                } else if (trimmed.startsWith("{")) {
-                    inspectObj(JSONObject(trimmed))
-                }
-            }.isSuccess
-
-            if (!parsedOk || results.isEmpty()) {
-                val lower = rawJson.lowercase(Locale.US)
-                if (lower.contains("itemlist") ||
-                    lower.contains("restaurant") ||
-                    lower.contains("foodestablishment") ||
-                    lower.contains("museum") ||
-                    lower.contains("touristattraction") ||
-                    lower.contains("place")
-                ) {
-                    val pairRegex = Regex(
-                        """"name"\s*:\s*"([^"]{3,90})"(?:[^{}]{0,220}?"description"\s*:\s*"([^"]{8,180})")?"""
-                    )
-                    for (m in pairRegex.findAll(rawJson).take(10)) {
-                        val name = cleanHtml(m.groupValues[1])
-                        val desc = cleanHtml(m.groupValues[2]).take(120)
-                        if (name.length >= 3) {
-                            results += if (desc.isNotBlank()) "$name — $desc" else name
-                        }
-                    }
-                }
-            }
-            return results
+        internal fun extractReadableText(
+            html: String,
+            maxChars: Int = MAX_EXCERPT_CHARS,
+            focusQuery: String = ""
+        ): String {
+            return HtmlBlockExtractor.extractFocusedPassages(html, focusQuery, maxChars)
         }
 
         internal fun parseDuckDuckGoHtml(html: String, limit: Int = 5): List<WebSource> {
@@ -1039,25 +1447,7 @@ class WebSearchClient {
             }
         }
 
-        internal fun cleanHtml(input: String): String {
-            return input
-                .replace(Regex("<[^>]+>"), " ")
-                .replace("&amp;", "&")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&#x27;", "'")
-                .replace("&apos;", "'")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&nbsp;", " ")
-                .replace("&#8217;", "'")
-                .replace("&#8220;", "\"")
-                .replace("&#8221;", "\"")
-                .replace("&#8211;", "–")
-                .replace("&#8212;", "—")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-        }
+        internal fun cleanHtml(input: String): String = HtmlBlockExtractor.cleanHtml(input)
 
         internal fun extractDomain(url: String): String {
             return runCatching {
@@ -1074,9 +1464,9 @@ class WebSearchClient {
             if (sources.isEmpty()) return userPrompt
             return buildString {
                 appendLine("Current date: $currentDateText.")
-                appendLine("Below are LIVE web pages, travel/culture guides, and articles read right now.")
+                appendLine("Below are LIVE web pages, travel/culture guides, and focused passages read right now.")
                 appendLine("INSTRUCTIONS:")
-                appendLine("- Synthesize a rich, specific, detailed answer using the actual names (restaurants, dishes, museums, historical sites, neighborhoods, facts, dates, headlines) extracted from these pages.")
+                appendLine("- Synthesize a rich, specific, detailed answer using the actual names (restaurants, dishes, museums, historical sites, neighborhoods, facts, code, dates, headlines) extracted from these pages.")
                 appendLine("- Do NOT just list website names or tell the user to visit Zomato, Yelp, TripAdvisor, or news websites.")
                 appendLine("- Organize your answer clearly with concise sections/bullets and cite sources inline as [1], [2], etc.")
                 appendLine()

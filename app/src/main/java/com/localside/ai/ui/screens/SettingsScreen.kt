@@ -65,6 +65,8 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
     val profile = viewModel.hardwareProfile
     var hfTokenInput by remember(settings.huggingFaceToken) { mutableStateOf(settings.huggingFaceToken) }
     var searchUrlInput by remember(settings.customSearchUrl) { mutableStateOf(settings.customSearchUrl) }
+    var tavilyKeyInput by remember(settings.tavilyApiKey) { mutableStateOf(settings.tavilyApiKey) }
+    var braveKeyInput by remember(settings.braveSearchApiKey) { mutableStateOf(settings.braveSearchApiKey) }
     var customPromptInput by remember(settings.customSystemPrompt) { mutableStateOf(settings.customSystemPrompt) }
     var newMemoryInput by remember { mutableStateOf("") }
     var showFineSampling by remember { mutableStateOf(false) }
@@ -513,7 +515,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             }
         }
 
-        // 7. Web Search Grounding
+        // 7. Web Search Grounding (FTC-Search)
         MinimalSectionCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -521,9 +523,9 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Web Search", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Web Search (FTC-Search)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Default ON for new chats",
+                        "Default ON for new chats · zero API keys required",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -547,6 +549,62 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                         onClick = { viewModel.updateWebSearchDepth(count) }
                     )
                 }
+            }
+
+            Text(
+                "Optional BYOK Search Providers (zero-key local search works automatically)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = tavilyKeyInput,
+                    onValueChange = { tavilyKeyInput = it },
+                    placeholder = { Text("Optional Tavily API key (tvly-...)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                CompactIconButton(
+                    icon = Icons.Default.Check,
+                    contentDescription = "Save Tavily API key",
+                    active = true,
+                    onClick = { viewModel.updateTavilyApiKey(tavilyKeyInput) },
+                    size = 34.dp,
+                    iconSize = 17.dp
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = braveKeyInput,
+                    onValueChange = { braveKeyInput = it },
+                    placeholder = { Text("Optional Brave Search API key") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                CompactIconButton(
+                    icon = Icons.Default.Check,
+                    contentDescription = "Save Brave Search API key",
+                    active = true,
+                    onClick = { viewModel.updateBraveSearchApiKey(braveKeyInput) },
+                    size = 34.dp,
+                    iconSize = 17.dp
+                )
             }
 
             Row(
@@ -583,27 +641,44 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("MCP Servers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("MCP Tools & Servers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "$activeTools active tools · Streamable HTTP + Local",
+                        if (settings.mcpEnabled) {
+                            "$activeTools active tools · Streamable HTTP + Local"
+                        } else {
+                            "Disabled · turn ON to let AI call tools"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                CompactPill(
-                    text = "Add",
-                    selected = true,
-                    icon = Icons.Default.Add,
-                    onClick = { showAddMcpDialog = true }
+                Switch(
+                    checked = settings.mcpEnabled,
+                    onCheckedChange = { viewModel.updateMcpEnabled(it) }
                 )
             }
-            mcpServers.forEach { server ->
-                McpServerRowCard(
-                    server = server,
-                    onToggle = { enabled -> viewModel.toggleMcpServer(server.id, enabled) },
-                    onSync = { viewModel.syncMcpServer(server.id) },
-                    onDelete = { viewModel.deleteMcpServer(server.id) }
-                )
+            AnimatedVisibility(visible = settings.mcpEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        CompactPill(
+                            text = "Add Server",
+                            selected = true,
+                            icon = Icons.Default.Add,
+                            onClick = { showAddMcpDialog = true }
+                        )
+                    }
+                    mcpServers.forEach { server ->
+                        McpServerRowCard(
+                            server = server,
+                            onToggle = { enabled -> viewModel.toggleMcpServer(server.id, enabled) },
+                            onSync = { viewModel.syncMcpServer(server.id) },
+                            onDelete = { viewModel.deleteMcpServer(server.id) }
+                        )
+                    }
+                }
             }
         }
 

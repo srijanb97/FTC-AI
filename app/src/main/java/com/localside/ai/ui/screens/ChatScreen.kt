@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -75,7 +74,6 @@ import com.localside.ai.ui.components.FormatUtils
 import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.LocalImageThumbnail
 import com.localside.ai.ui.components.MarkdownCodeText
-import com.localside.ai.ui.components.McpQuickSheet
 import com.localside.ai.ui.components.ModelPickerBottomSheet
 import com.localside.ai.ui.components.NeonHomeEmptyState
 import com.localside.ai.ui.components.NeonNoModelsWelcomeCard
@@ -95,7 +93,6 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
     val models by viewModel.models.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
-    val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
 
     val readyModels = remember(models) { models.filter { it.isReady } }
     val selectedModel = remember(models, settings.selectedChatModelId) {
@@ -103,12 +100,10 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
     }
     val hasAnyVisionModel = remember(readyModels) { readyModels.any { it.spec.supportsVision } }
     val hasAnyAudioModel = remember(readyModels) { readyModels.any { it.spec.supportsAudio } }
-    val activeMcpToolsCount = remember(mcpServers) { mcpServers.filter { it.enabled }.sumOf { it.tools.size } }
 
     var input by remember { mutableStateOf("") }
     var showModelPicker by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var showMcpSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
@@ -394,19 +389,11 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             ComposerPlusAction(
                                 icon = Icons.Default.Public,
                                 title = "Deep Web Search",
-                                subtitle = "Reads real pages, guides & breaking news",
+                                subtitle = "FTC-Search multi-engine + deep page reader",
                                 badge = if (chatState.webSearchEnabled) "ON" else "OFF",
                                 active = chatState.webSearchEnabled,
                                 dividerBefore = true,
                                 onClick = { viewModel.toggleChatWebSearch(!chatState.webSearchEnabled) }
-                            ),
-                            ComposerPlusAction(
-                                icon = Icons.Default.Extension,
-                                title = "MCP Tools",
-                                subtitle = "Built-in & remote MCP servers",
-                                badge = if (chatState.mcpEnabled && activeMcpToolsCount > 0) "$activeMcpToolsCount ON" else "OFF",
-                                active = chatState.mcpEnabled && activeMcpToolsCount > 0,
-                                onClick = { showMcpSheet = true }
                             )
                         )
                         ComposerPlusMenuButton(
@@ -424,14 +411,6 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                                 selected = true,
                                 icon = Icons.Default.Public,
                                 onClick = { viewModel.toggleChatWebSearch(false) }
-                            )
-                        }
-                        if (chatState.mcpEnabled && activeMcpToolsCount > 0) {
-                            CompactPill(
-                                text = "MCP ($activeMcpToolsCount)",
-                                selected = true,
-                                icon = Icons.Default.Extension,
-                                onClick = { showMcpSheet = true }
                             )
                         }
                     }
@@ -486,19 +465,6 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
             onSelect = { viewModel.selectChatModel(it) },
             onGoToModels = { viewModel.selectTab(AppTab.MODELS) },
             onDismiss = { showModelPicker = false }
-        )
-    }
-
-    if (showMcpSheet) {
-        McpQuickSheet(
-            mcpEnabled = chatState.mcpEnabled,
-            servers = mcpServers,
-            onToggleMcp = { viewModel.toggleChatMcp(it) },
-            onToggleServer = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
-            onSyncServer = { id -> viewModel.syncMcpServer(id) },
-            onDeleteServer = { id -> viewModel.deleteMcpServer(id) },
-            onAddServer = { name, url, token -> viewModel.addMcpServer(name, url, token) },
-            onDismiss = { showMcpSheet = false }
         )
     }
 
