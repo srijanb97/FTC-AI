@@ -54,11 +54,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localside.ai.engine.ActiveBackend
 import com.localside.ai.ui.components.CompactIconButton
 import com.localside.ai.ui.components.CompactPill
+import com.localside.ai.ui.components.ComposerPlusAction
+import com.localside.ai.ui.components.ComposerPlusMenuButton
 import com.localside.ai.ui.components.FormatUtils
 import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.MarkdownCodeText
 import com.localside.ai.ui.components.ModelPickerBottomSheet
+import com.localside.ai.ui.components.PendingAudioBar
 import com.localside.ai.ui.components.PendingImageBar
+import com.localside.ai.ui.components.VoiceRecordingBar
 import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
 import com.localside.ai.ui.theme.SlotAColor
@@ -81,10 +85,7 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
 
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setCompareAttachment(path) },
-        onVoiceResult = { spoken ->
-            val updated = if (state.prompt.isBlank()) spoken else "${state.prompt} $spoken"
-            viewModel.updateComparePrompt(updated)
-        },
+        onAudioAttached = { path, durationMs -> viewModel.setCompareAudioAttachment(path, durationMs) },
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
@@ -173,44 +174,78 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CompactIconButton(
-                                icon = Icons.Default.Code,
-                                contentDescription = "Toggle coding mode",
-                                active = state.codingMode,
-                                onClick = { viewModel.toggleCompareCodingMode(!state.codingMode) },
-                                size = 32.dp,
-                                iconSize = 16.dp
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val plusActions = listOf(
+                                ComposerPlusAction(
+                                    icon = Icons.Default.Mic,
+                                    title = if (mediaController.isRecordingAudio) "Stop & Attach Voice" else "Record Voice Clip",
+                                    subtitle = "Raw audio · any language",
+                                    active = mediaController.isRecordingAudio || state.attachedAudioPath != null,
+                                    onClick = {
+                                        if (mediaController.isRecordingAudio) {
+                                            mediaController.stopAndAttachAudio()
+                                        } else {
+                                            mediaController.startAudioRecording()
+                                        }
+                                    }
+                                ),
+                                ComposerPlusAction(
+                                    icon = Icons.Default.CameraAlt,
+                                    title = "Camera",
+                                    subtitle = "Take a photo",
+                                    onClick = { mediaController.openCamera() }
+                                ),
+                                ComposerPlusAction(
+                                    icon = Icons.Default.Image,
+                                    title = "Photo Gallery",
+                                    subtitle = "Attach an image",
+                                    onClick = { mediaController.openGallery() }
+                                ),
+                                ComposerPlusAction(
+                                    icon = Icons.Default.Code,
+                                    title = "Coding Mode",
+                                    subtitle = "Low-temp engineer persona",
+                                    badge = if (state.codingMode) "ON" else "OFF",
+                                    active = state.codingMode,
+                                    dividerBefore = true,
+                                    onClick = { viewModel.toggleCompareCodingMode(!state.codingMode) }
+                                ),
+                                ComposerPlusAction(
+                                    icon = Icons.Default.Public,
+                                    title = "Web Search",
+                                    subtitle = "Ground both models on live web",
+                                    badge = if (state.webSearchEnabled) "ON" else "OFF",
+                                    active = state.webSearchEnabled,
+                                    onClick = { viewModel.toggleCompareWebSearch(!state.webSearchEnabled) }
+                                )
                             )
-                            CompactIconButton(
-                                icon = Icons.Default.Public,
-                                contentDescription = "Toggle web search",
-                                active = state.webSearchEnabled,
-                                onClick = { viewModel.toggleCompareWebSearch(!state.webSearchEnabled) },
-                                size = 32.dp,
-                                iconSize = 16.dp
+                            ComposerPlusMenuButton(
+                                actions = plusActions,
+                                hasActiveFeature = state.codingMode ||
+                                    state.webSearchEnabled ||
+                                    mediaController.isRecordingAudio ||
+                                    state.attachedAudioPath != null ||
+                                    state.attachedImagePath != null
                             )
-                            CompactIconButton(
-                                icon = Icons.Default.CameraAlt,
-                                contentDescription = "Camera",
-                                onClick = { mediaController.openCamera() },
-                                size = 32.dp,
-                                iconSize = 16.dp
-                            )
-                            CompactIconButton(
-                                icon = Icons.Default.Image,
-                                contentDescription = "Gallery image",
-                                onClick = { mediaController.openGallery() },
-                                size = 32.dp,
-                                iconSize = 16.dp
-                            )
-                            CompactIconButton(
-                                icon = Icons.Default.Mic,
-                                contentDescription = "Voice input",
-                                onClick = { mediaController.startVoiceInput() },
-                                size = 32.dp,
-                                iconSize = 16.dp
-                            )
+                            if (state.codingMode) {
+                                CompactPill(
+                                    text = "Code",
+                                    selected = true,
+                                    icon = Icons.Default.Code,
+                                    onClick = { viewModel.toggleCompareCodingMode(false) }
+                                )
+                            }
+                            if (state.webSearchEnabled) {
+                                CompactPill(
+                                    text = "Web",
+                                    selected = true,
+                                    icon = Icons.Default.Public,
+                                    onClick = { viewModel.toggleCompareWebSearch(false) }
+                                )
+                            }
                         }
 
                         if (state.isRunning) {
@@ -224,7 +259,11 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                                 iconSize = 17.dp
                             )
                         } else {
-                            val canRun = (state.prompt.isNotBlank() || state.attachedImagePath != null) && readyModels.isNotEmpty()
+                            val canRun = (
+                                state.prompt.isNotBlank() ||
+                                    state.attachedImagePath != null ||
+                                    state.attachedAudioPath != null
+                                ) && readyModels.isNotEmpty() && !mediaController.isRecordingAudio
                             CompactIconButton(
                                 icon = Icons.Default.PlayArrow,
                                 contentDescription = "Run both models",
@@ -237,6 +276,25 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                         }
                     }
                 }
+            }
+
+            if (mediaController.isRecordingAudio) {
+                VoiceRecordingBar(
+                    elapsedMs = mediaController.recordingElapsedMs,
+                    amplitude = mediaController.recordingAmplitude,
+                    onCancel = { mediaController.cancelAudioRecording() },
+                    onDone = { mediaController.stopAndAttachAudio() }
+                )
+            }
+
+            state.attachedAudioPath?.let { audioPath ->
+                PendingAudioBar(
+                    audioPath = audioPath,
+                    durationMs = state.attachedAudioDurationMs,
+                    audioSupportedByCurrentModel =
+                        modelAEntry?.spec?.supportsAudio == true && modelBEntry?.spec?.supportsAudio == true,
+                    onRemove = { viewModel.setCompareAudioAttachment(null) }
+                )
             }
 
             state.attachedImagePath?.let { path ->

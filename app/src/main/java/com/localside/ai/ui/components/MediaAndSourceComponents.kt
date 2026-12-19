@@ -1,23 +1,33 @@
 package com.localside.ai.ui.components
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import android.net.Uri
-import android.speech.RecognizerIntent
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,16 +35,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -46,16 +67,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.localside.ai.search.WebSource
+import com.localside.ai.util.AudioAttachmentHelper
 import com.localside.ai.util.ImageAttachmentHelper
+import com.localside.ai.util.VoiceClipRecorder
 import java.io.File
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,19 +87,36 @@ import kotlinx.coroutines.withContext
 class MediaPickerController(
     val openGallery: () -> Unit,
     val openCamera: () -> Unit,
-    val startVoiceInput: () -> Unit
+    val startAudioRecording: () -> Unit,
+    val stopAndAttachAudio: () -> Unit,
+    val cancelAudioRecording: () -> Unit,
+    val isRecordingAudio: Boolean,
+    val recordingElapsedMs: Long,
+    val recordingAmplitude: Float
 )
 
 @Composable
 fun rememberMediaPickerController(
     onImageAttached: (String) -> Unit,
-    onVoiceResult: (String) -> Unit,
+    onAudioAttached: (filePath: String, durationMs: Long) -> Unit,
     onMessage: (String) -> Unit
 ): MediaPickerController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val recorder = remember(context) { VoiceClipRecorder(context.applicationContext) }
+    var isRecordingAudio by remember { mutableStateOf(false) }
+    var recordingElapsedMs by remember { mutableLongStateOf(0L) }
+    var recordingAmplitude by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(recorder) {
+        onDispose {
+            recorder.cancel()
+        }
+    }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -135,53 +176,428 @@ fun rememberMediaPickerController(
         }
     }
 
-    val voiceLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spoken = matches?.firstOrNull()?.trim()
-            if (!spoken.isNullOrEmpty()) {
-                onVoiceResult(spoken)
+    fun startRecordingNow() {
+        if (isRecordingAudio) return
+        isRecordingAudio = true
+        recordingElapsedMs = 0L
+        recordingAmplitude = 0f
+        recorder.start(
+            onProgress = { elapsed, amp ->
+                mainHandler.post {
+                    recordingElapsedMs = elapsed
+                    recordingAmplitude = amp
+                }
+            },
+            onFinished = { result ->
+                mainHandler.post {
+                    isRecordingAudio = false
+                    recordingElapsedMs = 0L
+                    recordingAmplitude = 0f
+                    result.onSuccess { clip ->
+                        onAudioAttached(clip.filePath, clip.durationMs)
+                    }.onFailure { err ->
+                        onMessage(err.message ?: "Could not record voice clip.")
+                    }
+                }
+            }
+        )
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startRecordingNow()
+        } else {
+            onMessage("Microphone permission is needed to record voice clips.")
+        }
+    }
+
+    return MediaPickerController(
+        openGallery = {
+            galleryLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        },
+        openCamera = {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                launchCameraNow()
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        },
+        startAudioRecording = {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                startRecordingNow()
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        },
+        stopAndAttachAudio = {
+            if (isRecordingAudio) {
+                recorder.stopAndSave()
+            }
+        },
+        cancelAudioRecording = {
+            if (isRecordingAudio) {
+                recorder.cancel()
+                isRecordingAudio = false
+                recordingElapsedMs = 0L
+                recordingAmplitude = 0f
+            }
+        },
+        isRecordingAudio = isRecordingAudio,
+        recordingElapsedMs = recordingElapsedMs,
+        recordingAmplitude = recordingAmplitude
+    )
+}
+
+data class ComposerPlusAction(
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String? = null,
+    val badge: String? = null,
+    val active: Boolean = false,
+    val dividerBefore: Boolean = false,
+    val onClick: () -> Unit
+)
+
+@Composable
+fun ComposerPlusMenuButton(
+    actions: List<ComposerPlusAction>,
+    hasActiveFeature: Boolean = false
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        CompactIconButton(
+            icon = Icons.Default.Add,
+            contentDescription = "More tools and attachments",
+            active = expanded || hasActiveFeature,
+            onClick = { expanded = true },
+            size = 32.dp,
+            iconSize = 18.dp
+        )
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            actions.forEach { action ->
+                if (action.dividerBefore) {
+                    HorizontalDivider(
+                        thickness = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = action.icon,
+                            contentDescription = null,
+                            tint = if (action.active) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = action.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (action.active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (action.active) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (!action.subtitle.isNullOrBlank()) {
+                                Text(
+                                    text = action.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    trailingIcon = action.badge?.let { badgeText ->
+                        {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (action.active) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (action.active) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        action.onClick()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun VoiceRecordingBar(
+    elapsedMs: Long,
+    amplitude: Float,
+    onCancel: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "voice_rec_pulse")
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "rec_dot_alpha"
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = dotAlpha))
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Recording native audio · ${AudioAttachmentHelper.formatDuration(elapsedMs)} / 0:30",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(3.dp))
+                // Compact live audio level bars
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.height(14.dp)
+                ) {
+                    val weights = listOf(0.45f, 0.75f, 1f, 0.65f, 0.9f, 0.55f, 0.8f, 0.4f, 0.7f, 0.5f)
+                    weights.forEach { w ->
+                        val barH = (4f + (10f * amplitude * w)).dp
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(barH)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Speak in any language",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            CompactIconButton(
+                icon = Icons.Default.Close,
+                contentDescription = "Cancel recording",
+                onClick = onCancel,
+                size = 30.dp,
+                iconSize = 15.dp
+            )
+            CompactIconButton(
+                icon = Icons.Default.Check,
+                contentDescription = "Attach voice clip",
+                onClick = onDone,
+                containerColor = MaterialTheme.colorScheme.primary,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                size = 30.dp,
+                iconSize = 16.dp
+            )
+        }
+    }
+}
+
+@Composable
+fun PendingAudioBar(
+    audioPath: String,
+    durationMs: Long,
+    audioSupportedByCurrentModel: Boolean,
+    onRemove: () -> Unit,
+    onSwitchToAudioModel: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    var isPlaying by remember(audioPath) { mutableStateOf(false) }
+    var player by remember(audioPath) { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(audioPath) {
+        onDispose {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            player = null
+        }
+    }
+
+    fun togglePlayback() {
+        if (isPlaying) {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            player = null
+            isPlaying = false
+        } else {
+            runCatching {
+                val mp = MediaPlayer().apply {
+                    setDataSource(audioPath)
+                    setOnCompletionListener {
+                        runCatching { it.release() }
+                        player = null
+                        isPlaying = false
+                    }
+                    prepare()
+                    start()
+                }
+                player = mp
+                isPlaying = true
+            }.onFailure {
+                isPlaying = false
             }
         }
     }
 
-    return remember {
-        MediaPickerController(
-            openGallery = {
-                galleryLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            openCamera = {
-                val hasPerm = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.CAMERA
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasPerm) {
-                    launchCameraNow()
-                } else {
-                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                }
-            },
-            startVoiceInput = {
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactIconButton(
+                icon = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                contentDescription = if (isPlaying) "Stop playback" else "Play voice clip",
+                active = true,
+                onClick = { togglePlayback() },
+                size = 30.dp,
+                iconSize = 16.dp
+            )
+
+            Icon(
+                imageVector = Icons.Default.GraphicEq,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+
+            if (audioSupportedByCurrentModel) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Voice clip · ${AudioAttachmentHelper.formatDuration(durationMs)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium
                     )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt...")
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    Text(
+                        text = "Raw audio · AI hears your native language directly",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                runCatching {
-                    voiceLauncher.launch(intent)
-                }.onFailure {
-                    onMessage("No speech recognition service found on this device.")
+            } else {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Selected model is text-only. Switch to Gemma 4 for native voice audio.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onSwitchToAudioModel != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.clickable(onClick = onSwitchToAudioModel)
+                        ) {
+                            Text(
+                                text = "Switch",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
-        )
+
+            IconButton(onClick = onRemove, modifier = Modifier.size(24.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Remove voice clip",
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
     }
 }
 

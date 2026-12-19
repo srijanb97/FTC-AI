@@ -1,5 +1,8 @@
 package com.localside.ai.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -50,9 +53,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localside.ai.data.DownloadStatus
 import com.localside.ai.data.HuggingFaceModelFile
@@ -77,9 +82,26 @@ private enum class CatalogFilter(val label: String) {
 
 @Composable
 fun ModelsScreen(viewModel: LocalSideViewModel) {
+    val context = LocalContext.current
     val models by viewModel.models.collectAsStateWithLifecycle()
     var activeFilter by remember { mutableStateOf(CatalogFilter.ALL) }
     var showAddUrlDialog by remember { mutableStateOf(false) }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Foreground download service runs either way; permission enables live progress notification */ }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -173,7 +195,10 @@ fun ModelsScreen(viewModel: LocalSideViewModel) {
             ModelCatalogCard(
                 entry = entry,
                 deviceRamGb = viewModel.hardwareProfile.totalRamGb,
-                onDownload = { viewModel.downloadModel(entry.spec.id) },
+                onDownload = {
+                    ensureNotificationPermission()
+                    viewModel.downloadModel(entry.spec.id)
+                },
                 onPause = { viewModel.cancelDownload(entry.spec.id) },
                 onStopDiscard = { viewModel.stopAndDiscardDownload(entry.spec.id) },
                 onDelete = { viewModel.deleteModel(entry.spec.id) }
@@ -186,10 +211,12 @@ fun ModelsScreen(viewModel: LocalSideViewModel) {
             onDismiss = { showAddUrlDialog = false },
             onInspectRepo = { raw -> viewModel.inspectHuggingFaceRepo(raw) },
             onSelectFile = { file ->
+                ensureNotificationPermission()
                 viewModel.addAndDownloadHuggingFaceFile(file)
                 showAddUrlDialog = false
             },
             onDirectUrl = { url ->
+                ensureNotificationPermission()
                 viewModel.addCustomUrlModel("", url)
                 showAddUrlDialog = false
             }

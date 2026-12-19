@@ -56,11 +56,15 @@ import com.localside.ai.data.ToolGroup
 import com.localside.ai.engine.ActiveBackend
 import com.localside.ai.ui.components.CompactIconButton
 import com.localside.ai.ui.components.CompactPill
+import com.localside.ai.ui.components.ComposerPlusAction
+import com.localside.ai.ui.components.ComposerPlusMenuButton
 import com.localside.ai.ui.components.FormatUtils
 import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.MarkdownCodeText
 import com.localside.ai.ui.components.ModelPickerBottomSheet
+import com.localside.ai.ui.components.PendingAudioBar
 import com.localside.ai.ui.components.PendingImageBar
+import com.localside.ai.ui.components.VoiceRecordingBar
 import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
 import com.localside.ai.ui.viewmodel.AppTab
@@ -79,6 +83,7 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
             ?: readyModels.firstOrNull()
     }
     val hasAnyVisionModel = remember(readyModels) { readyModels.any { it.spec.supportsVision } }
+    val hasAnyAudioModel = remember(readyModels) { readyModels.any { it.spec.supportsAudio } }
 
     var activeGroup by remember(state.selectedTool.group) { mutableStateOf(state.selectedTool.group) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -91,10 +96,7 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
 
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setToolAttachment(path) },
-        onVoiceResult = { spoken ->
-            val updated = if (state.inputText.isBlank()) spoken else "${state.inputText} $spoken"
-            viewModel.updateToolInput(updated)
-        },
+        onAudioAttached = { path, durationMs -> viewModel.setToolAudioAttachment(path, durationMs) },
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
@@ -226,36 +228,61 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CompactIconButton(
-                            icon = Icons.Default.Public,
-                            contentDescription = "Toggle web search",
-                            active = state.webSearchEnabled,
-                            onClick = { viewModel.toggleToolWebSearch(!state.webSearchEnabled) },
-                            size = 32.dp,
-                            iconSize = 16.dp
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val plusActions = listOf(
+                            ComposerPlusAction(
+                                icon = Icons.Default.Mic,
+                                title = if (mediaController.isRecordingAudio) "Stop & Attach Voice" else "Record Voice Clip",
+                                subtitle = "Raw audio · any language",
+                                active = mediaController.isRecordingAudio || state.attachedAudioPath != null,
+                                onClick = {
+                                    if (mediaController.isRecordingAudio) {
+                                        mediaController.stopAndAttachAudio()
+                                    } else {
+                                        mediaController.startAudioRecording()
+                                    }
+                                }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.CameraAlt,
+                                title = "Camera",
+                                subtitle = "Take a photo",
+                                onClick = { mediaController.openCamera() }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.Image,
+                                title = "Photo Gallery",
+                                subtitle = "Attach an image",
+                                onClick = { mediaController.openGallery() }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.Public,
+                                title = "Web Search",
+                                subtitle = "Include live web context",
+                                badge = if (state.webSearchEnabled) "ON" else "OFF",
+                                active = state.webSearchEnabled,
+                                dividerBefore = true,
+                                onClick = { viewModel.toggleToolWebSearch(!state.webSearchEnabled) }
+                            )
                         )
-                        CompactIconButton(
-                            icon = Icons.Default.CameraAlt,
-                            contentDescription = "Camera",
-                            onClick = { mediaController.openCamera() },
-                            size = 32.dp,
-                            iconSize = 16.dp
+                        ComposerPlusMenuButton(
+                            actions = plusActions,
+                            hasActiveFeature = state.webSearchEnabled ||
+                                mediaController.isRecordingAudio ||
+                                state.attachedAudioPath != null ||
+                                state.attachedImagePath != null
                         )
-                        CompactIconButton(
-                            icon = Icons.Default.Image,
-                            contentDescription = "Attach image",
-                            onClick = { mediaController.openGallery() },
-                            size = 32.dp,
-                            iconSize = 16.dp
-                        )
-                        CompactIconButton(
-                            icon = Icons.Default.Mic,
-                            contentDescription = "Voice input",
-                            onClick = { mediaController.startVoiceInput() },
-                            size = 32.dp,
-                            iconSize = 16.dp
-                        )
+                        if (state.webSearchEnabled) {
+                            CompactPill(
+                                text = "Web",
+                                selected = true,
+                                icon = Icons.Default.Public,
+                                onClick = { viewModel.toggleToolWebSearch(false) }
+                            )
+                        }
                     }
 
                     if (state.isRunning) {
@@ -269,7 +296,11 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                             iconSize = 17.dp
                         )
                     } else {
-                        val canRun = (state.inputText.isNotBlank() || state.attachedImagePath != null) && readyModels.isNotEmpty()
+                        val canRun = (
+                            state.inputText.isNotBlank() ||
+                                state.attachedImagePath != null ||
+                                state.attachedAudioPath != null
+                            ) && readyModels.isNotEmpty() && !mediaController.isRecordingAudio
                         CompactIconButton(
                             icon = Icons.Default.PlayArrow,
                             contentDescription = "Run tool",
@@ -282,6 +313,29 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                     }
                 }
             }
+        }
+
+        if (mediaController.isRecordingAudio) {
+            VoiceRecordingBar(
+                elapsedMs = mediaController.recordingElapsedMs,
+                amplitude = mediaController.recordingAmplitude,
+                onCancel = { mediaController.cancelAudioRecording() },
+                onDone = { mediaController.stopAndAttachAudio() }
+            )
+        }
+
+        state.attachedAudioPath?.let { audioPath ->
+            PendingAudioBar(
+                audioPath = audioPath,
+                durationMs = state.attachedAudioDurationMs,
+                audioSupportedByCurrentModel = selectedModel?.spec?.supportsAudio == true,
+                onRemove = { viewModel.setToolAudioAttachment(null) },
+                onSwitchToAudioModel = if (hasAnyAudioModel) {
+                    { viewModel.switchToAudioModelForTools() }
+                } else {
+                    { viewModel.selectTab(AppTab.MODELS) }
+                }
+            )
         }
 
         state.attachedImagePath?.let { path ->

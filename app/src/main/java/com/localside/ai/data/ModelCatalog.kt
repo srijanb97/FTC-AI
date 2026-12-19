@@ -31,6 +31,7 @@ data class CatalogModelSpec(
     val contextTokens: Int,
     val isTensorNpuVariant: Boolean = false,
     val supportsVision: Boolean = false,
+    val supportsAudio: Boolean = false,
     val badgeText: String? = null,
     val isCustom: Boolean = false
 )
@@ -84,8 +85,8 @@ object ModelCatalog {
                 family = ModelFamily.GEMMA,
                 category = ModelCategory.GENERAL,
                 parameterLabel = "2B Effective",
-                quantizationLabel = "Tensor G6 NPU · Vision",
-                description = "AOT-compiled for Pixel 11 Google Tensor G6 TPU/NPU. Supports camera/image understanding, writing, reasoning, and tool tasks.",
+                quantizationLabel = "Tensor G6 NPU · Vision · Audio",
+                description = "AOT-compiled for Pixel 11 Google Tensor G6 TPU/NPU. Supports camera/image & native multilingual voice understanding, writing, reasoning, and tool tasks.",
                 fileName = "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
                 downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
                 expectedSizeBytes = 3_453_960_202L,
@@ -93,7 +94,8 @@ object ModelCatalog {
                 contextTokens = 4096,
                 isTensorNpuVariant = true,
                 supportsVision = true,
-                badgeText = "Pixel 11 TPU · Vision"
+                supportsAudio = true,
+                badgeText = "Pixel 11 TPU · Vision · Audio"
             )
         } else if (profile.tensorGeneration == TensorGeneration.TENSOR_G5) {
             list += CatalogModelSpec(
@@ -102,8 +104,8 @@ object ModelCatalog {
                 family = ModelFamily.GEMMA,
                 category = ModelCategory.GENERAL,
                 parameterLabel = "2B Effective",
-                quantizationLabel = "Tensor G5 NPU · Vision",
-                description = "AOT-compiled for Pixel 10 Google Tensor G5 TPU/NPU with multimodal vision support.",
+                quantizationLabel = "Tensor G5 NPU · Vision · Audio",
+                description = "AOT-compiled for Pixel 10 Google Tensor G5 TPU/NPU with multimodal vision and native voice audio support.",
                 fileName = "gemma-4-E2B-it_Google_Tensor_G5.litertlm",
                 downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G5.litertlm",
                 expectedSizeBytes = 3_206_299_658L,
@@ -111,7 +113,8 @@ object ModelCatalog {
                 contextTokens = 4096,
                 isTensorNpuVariant = true,
                 supportsVision = true,
-                badgeText = "Pixel 10 TPU · Vision"
+                supportsAudio = true,
+                badgeText = "Pixel 10 TPU · Vision · Audio"
             )
         }
 
@@ -132,22 +135,23 @@ object ModelCatalog {
             badgeText = "Fast Starter"
         )
 
-        // 3. Universal Gemma 4 E2B — runs on GPU + CPU on every Play Store device with Vision!
+        // 3. Universal Gemma 4 E2B — runs on GPU + CPU on every Play Store device with Vision & Audio!
         list += CatalogModelSpec(
             id = "gemma-4-e2b-universal",
             name = "Gemma 4 E2B (Universal)",
             family = ModelFamily.GEMMA,
             category = ModelCategory.GENERAL,
             parameterLabel = "2B Effective",
-            quantizationLabel = "Mixed 2/4/8-bit · Vision",
-            description = "Google's multimodal Gemma 4 model with camera/image understanding and ~0.8 GB active weight memory across Pixel and non-Pixel phones.",
+            quantizationLabel = "Mixed 2/4/8-bit · Vision · Audio",
+            description = "Google's multimodal Gemma 4 model with camera/image & native multilingual voice audio understanding across Pixel and non-Pixel phones.",
             fileName = "gemma-4-E2B-it.litertlm",
             downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
             expectedSizeBytes = 2_481_831_936L,
             minRecommendedRamGb = 6,
             contextTokens = 32768,
             supportsVision = true,
-            badgeText = if (profile.supportsTensorNpu) "GPU / CPU · Vision" else "Recommended · Vision"
+            supportsAudio = true,
+            badgeText = if (profile.supportsTensorNpu) "GPU / CPU · Vision · Audio" else "Recommended · Vision · Audio"
         )
 
         // 4. Qwen 2.5 Coder 1.5B INT4 — fast mobile coding assistant
@@ -207,15 +211,16 @@ object ModelCatalog {
             family = ModelFamily.GEMMA,
             category = ModelCategory.PRO,
             parameterLabel = "4B Effective",
-            quantizationLabel = "Mixed INT4/8 · Vision",
-            description = "Highest-quality on-device Gemma 4 with vision for photos, screenshots, code screenshots, and complex reasoning. Shines on 12 GB+ devices.",
+            quantizationLabel = "Mixed INT4/8 · Vision · Audio",
+            description = "Highest-quality on-device Gemma 4 with vision & native multilingual audio for photos, voice notes, screenshots, and complex reasoning. Shines on 12 GB+ devices.",
             fileName = "gemma-4-E4B-it.litertlm",
             downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
             expectedSizeBytes = 3_486_040_064L,
             minRecommendedRamGb = 12,
             contextTokens = 32768,
             supportsVision = true,
-            badgeText = "12 GB+ · Vision"
+            supportsAudio = true,
+            badgeText = "12 GB+ · Vision · Audio"
         )
 
         return list
@@ -229,6 +234,15 @@ object ModelCatalog {
             lower.contains("-vl-") ||
             lower.contains("vlm") ||
             lower.contains("vision") ||
+            lower.contains("multimodal")
+    }
+
+    fun inferAudioSupport(fileName: String): Boolean {
+        val lower = fileName.lowercase()
+        return lower.contains("gemma-4") ||
+            lower.contains("gemma4") ||
+            lower.contains("gemma-3n") ||
+            lower.contains("audio") ||
             lower.contains("multimodal")
     }
 }

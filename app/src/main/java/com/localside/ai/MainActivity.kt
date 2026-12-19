@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.localside.ai.ui.components.OnboardingModal
 import com.localside.ai.ui.screens.ChatScreen
 import com.localside.ai.ui.screens.CompareScreen
 import com.localside.ai.ui.screens.ModelsScreen
@@ -100,6 +101,7 @@ private fun AppTab.icon(): ImageVector = when (this) {
 @Composable
 private fun LocalSideAppShell(viewModel: LocalSideViewModel) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
@@ -204,6 +206,10 @@ private fun LocalSideAppShell(viewModel: LocalSideViewModel) {
                     }
                 }
             }
+        }
+
+        if (!settings.hasCompletedOnboarding) {
+            OnboardingModal(onFinish = { viewModel.completeOnboarding() })
         }
     }
 }

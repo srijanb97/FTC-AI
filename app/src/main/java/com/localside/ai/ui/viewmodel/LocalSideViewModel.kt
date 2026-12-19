@@ -27,6 +27,7 @@ import com.localside.ai.engine.SystemPersona
 import com.localside.ai.search.WebSearchClient
 import com.localside.ai.search.WebSource
 import com.localside.ai.search.WebSourceSerializer
+import com.localside.ai.util.AudioAttachmentHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +70,8 @@ data class CompareUiState(
     val codingMode: Boolean = false,
     val webSearchEnabled: Boolean = false,
     val attachedImagePath: String? = null,
+    val attachedAudioPath: String? = null,
+    val attachedAudioDurationMs: Long = 0L,
     val searchStatus: String? = null,
     val webSources: List<WebSource> = emptyList(),
     val isRunning: Boolean = false,
@@ -84,6 +87,8 @@ data class ToolsUiState(
     val selectedOption: String = AiToolPresets.all.first().secondaryOptions.firstOrNull().orEmpty(),
     val inputText: String = "",
     val attachedImagePath: String? = null,
+    val attachedAudioPath: String? = null,
+    val attachedAudioDurationMs: Long = 0L,
     val webSearchEnabled: Boolean = false,
     val webSources: List<WebSource> = emptyList(),
     val outputText: String = "",
@@ -98,6 +103,8 @@ data class ChatUiState(
     val activeSessionId: Long? = null,
     val messages: List<ChatMessageEntity> = emptyList(),
     val attachedImagePath: String? = null,
+    val attachedAudioPath: String? = null,
+    val attachedAudioDurationMs: Long = 0L,
     val webSearchEnabled: Boolean = false,
     val mcpEnabled: Boolean = true,
     val searchStatus: String? = null,
@@ -403,6 +410,14 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun completeOnboarding() {
+        settingsStore.update { it.copy(hasCompletedOnboarding = true) }
+    }
+
+    fun replayOnboarding() {
+        settingsStore.update { it.copy(hasCompletedOnboarding = false) }
+    }
+
     // --- Chat ---
 
     fun selectChatModel(modelId: String) {
@@ -416,8 +431,29 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         return true
     }
 
+    fun switchToAudioModelForChat(): Boolean {
+        val audioModel = models.value.firstOrNull { it.isReady && it.spec.supportsAudio } ?: return false
+        selectChatModel(audioModel.spec.id)
+        _snackbarMessage.value = "Switched to ${audioModel.spec.name} (Native Audio)"
+        return true
+    }
+
     fun setChatAttachment(imagePath: String?) {
         _chatState.update { it.copy(attachedImagePath = imagePath, error = null) }
+    }
+
+    fun setChatAudioAttachment(audioPath: String?, durationMs: Long = 0L) {
+        val previous = _chatState.value.attachedAudioPath
+        if (previous != null && previous != audioPath) {
+            AudioAttachmentHelper.cleanupClip(previous)
+        }
+        _chatState.update {
+            it.copy(
+                attachedAudioPath = audioPath,
+                attachedAudioDurationMs = if (audioPath != null) durationMs else 0L,
+                error = null
+            )
+        }
     }
 
     fun toggleChatWebSearch(enabled: Boolean) {
@@ -426,6 +462,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun createNewChat() {
         stopActiveGeneration()
+        AudioAttachmentHelper.cleanupClip(_chatState.value.attachedAudioPath)
         viewModelScope.launch(Dispatchers.IO) {
             val session = database.createSession("New Chat", settings.value.selectedChatModelId)
             val sessions = database.listSessions()
@@ -435,6 +472,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     activeSessionId = session.id,
                     messages = emptyList(),
                     attachedImagePath = null,
+                    attachedAudioPath = null,
+                    attachedAudioDurationMs = 0L,
                     webSearchEnabled = settings.value.webSearchDefaultOn,
                     streamingSources = emptyList(),
                     streamingReply = "",
@@ -489,8 +528,19 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendChatMessage(rawPrompt: String) {
         val currentChat = _chatState.value
         val imagePath = currentChat.attachedImagePath
-        val prompt = rawPrompt.trim().ifEmpty {
-            if (imagePath != null) "Describe this image and highlight any key details." else ""
+        val audioPath = currentChat.attachedAudioPath
+        val audioDurationMs = currentChat.attachedAudioDurationMs
+        val trimmedInput = rawPrompt.trim()
+
+        val prompt = trimmedInput.ifEmpty {
+            when {
+                audioPath != null && imagePath != null ->
+                    "Listen carefully to the voice clip in its original language and inspect the attached image, then respond."
+                audioPath != null ->
+                    "Listen carefully to this spoken voice clip in its original language and respond directly."
+                imagePath != null -> "Describe this image and highlight any key details."
+                else -> ""
+            }
         }
         if (prompt.isEmpty() || currentChat.isGenerating) return
 
@@ -507,117 +557,136 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
+        if (audioPath != null && !model.spec.supportsAudio) {
+            _chatState.update {
+                it.copy(error = "${model.spec.name} is text-only. Switch to Gemma 4 E2B or E4B to send native voice clips.")
+            }
+            return
+        }
+
+        val displayUserMessage = when {
+            audioPath != null && trimmedInput.isNotEmpty() ->
+                "$trimmedInput\n[Voice clip · ${AudioAttachmentHelper.formatDuration(audioDurationMs)}]"
+            audioPath != null ->
+                "Voice clip (${AudioAttachmentHelper.formatDuration(audioDurationMs)})"
+            else -> prompt
+        }
+
         val useWebSearch = currentChat.webSearchEnabled
         val currentSettings = settings.value
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
-            val sessionId = withContext(Dispatchers.IO) {
-                val existingId = _chatState.value.activeSessionId
-                if (existingId != null) {
-                    if (_chatState.value.messages.isEmpty()) {
-                        database.updateSessionTitle(existingId, prompt.take(42))
-                    }
-                    existingId
-                } else {
-                    database.createSession(prompt.take(42), model.spec.id).id
-                }
-            }
-
-            withContext(Dispatchers.IO) {
-                database.insertMessage(
-                    sessionId = sessionId,
-                    isUser = true,
-                    content = prompt,
-                    imagePath = imagePath
-                )
-            }
-
-            val updatedMessages = withContext(Dispatchers.IO) { database.listMessages(sessionId) }
-            val updatedSessions = withContext(Dispatchers.IO) { database.listSessions() }
-
-            _chatState.update {
-                it.copy(
-                    sessions = updatedSessions,
-                    activeSessionId = sessionId,
-                    messages = updatedMessages,
-                    attachedImagePath = null,
-                    streamingReply = "",
-                    streamingSources = emptyList(),
-                    searchStatus = if (useWebSearch) "Searching the web..." else null,
-                    isGenerating = true,
-                    error = null
-                )
-            }
-
-            var foundSources: List<WebSource> = emptyList()
-            val finalPrompt = if (useWebSearch) {
-                val searchRes = webSearchClient.search(
-                    query = prompt,
-                    customSearxngBaseUrl = currentSettings.customSearchUrl,
-                    maxResults = currentSettings.webSearchDepth,
-                    onStatus = { status ->
-                        _chatState.update { it.copy(searchStatus = status) }
-                    }
-                )
-                searchRes.onSuccess { res ->
-                    foundSources = res.sources
-                    val readDetail = if (res.pagesReadCount > 0) {
-                        " · read ${res.pagesReadCount} articles"
+            try {
+                val sessionId = withContext(Dispatchers.IO) {
+                    val existingId = _chatState.value.activeSessionId
+                    if (existingId != null) {
+                        if (_chatState.value.messages.isEmpty()) {
+                            database.updateSessionTitle(existingId, displayUserMessage.take(42))
+                        }
+                        existingId
                     } else {
-                        ""
-                    }
-                    _chatState.update {
-                        it.copy(
-                            streamingSources = res.sources,
-                            searchStatus = "${res.providerName}: ${res.sources.size} sources$readDetail"
-                        )
-                    }
-                }.onFailure { err ->
-                    _chatState.update {
-                        it.copy(searchStatus = "Web search skipped (${err.message}); answering offline...")
+                        database.createSession(displayUserMessage.take(42), model.spec.id).id
                     }
                 }
-                WebSearchClient.buildGroundedPrompt(prompt, foundSources)
-            } else {
-                prompt
-            }
 
-            val (mcpToolSig, mcpToolProviders) = if (_chatState.value.mcpEnabled) {
-                mcpManager.buildLiteRtToolProviders { activity ->
-                    _chatState.update { it.copy(searchStatus = activity) }
-                }
-            } else {
-                "" to emptyList()
-            }
-
-            val loadResult = engine.loadModel(
-                modelId = model.spec.id,
-                modelName = model.spec.name,
-                modelPath = model.localPath!!,
-                isTensorNpuModel = model.spec.isTensorNpuVariant,
-                supportsVision = model.spec.supportsVision,
-                backendPreference = currentSettings.backendPreference,
-                systemPrompt = currentSettings.resolvedSystemPrompt(),
-                sampling = currentChatSampling(),
-                runtimeTuning = currentSettings.toEngineRuntimeTuning(),
-                tools = mcpToolProviders,
-                toolSignature = mcpToolSig
-            )
-
-            if (loadResult.isFailure) {
-                _chatState.update {
-                    it.copy(
-                        isGenerating = false,
-                        searchStatus = null,
-                        error = loadResult.exceptionOrNull()?.message ?: "Failed to load ${model.spec.name}"
+                withContext(Dispatchers.IO) {
+                    database.insertMessage(
+                        sessionId = sessionId,
+                        isUser = true,
+                        content = displayUserMessage,
+                        imagePath = imagePath
                     )
                 }
-                return@launch
-            }
 
-            try {
+                val updatedMessages = withContext(Dispatchers.IO) { database.listMessages(sessionId) }
+                val updatedSessions = withContext(Dispatchers.IO) { database.listSessions() }
+
+                _chatState.update {
+                    it.copy(
+                        sessions = updatedSessions,
+                        activeSessionId = sessionId,
+                        messages = updatedMessages,
+                        attachedImagePath = null,
+                        attachedAudioPath = null,
+                        attachedAudioDurationMs = 0L,
+                        streamingReply = "",
+                        streamingSources = emptyList(),
+                        searchStatus = if (useWebSearch) "Searching the web..." else null,
+                        isGenerating = true,
+                        error = null
+                    )
+                }
+
+                var foundSources: List<WebSource> = emptyList()
+                val finalPrompt = if (useWebSearch) {
+                    val searchRes = webSearchClient.search(
+                        query = prompt,
+                        customSearxngBaseUrl = currentSettings.customSearchUrl,
+                        maxResults = currentSettings.webSearchDepth,
+                        onStatus = { status ->
+                            _chatState.update { it.copy(searchStatus = status) }
+                        }
+                    )
+                    searchRes.onSuccess { res ->
+                        foundSources = res.sources
+                        val readDetail = if (res.pagesReadCount > 0) {
+                            " · read ${res.pagesReadCount} articles"
+                        } else {
+                            ""
+                        }
+                        _chatState.update {
+                            it.copy(
+                                streamingSources = res.sources,
+                                searchStatus = "${res.providerName}: ${res.sources.size} sources$readDetail"
+                            )
+                        }
+                    }.onFailure { err ->
+                        _chatState.update {
+                            it.copy(searchStatus = "Web search skipped (${err.message}); answering offline...")
+                        }
+                    }
+                    WebSearchClient.buildGroundedPrompt(prompt, foundSources)
+                } else {
+                    prompt
+                }
+
+                val (mcpToolSig, mcpToolProviders) = if (_chatState.value.mcpEnabled) {
+                    mcpManager.buildLiteRtToolProviders { activity ->
+                        _chatState.update { it.copy(searchStatus = activity) }
+                    }
+                } else {
+                    "" to emptyList()
+                }
+
+                val loadResult = engine.loadModel(
+                    modelId = model.spec.id,
+                    modelName = model.spec.name,
+                    modelPath = model.localPath!!,
+                    isTensorNpuModel = model.spec.isTensorNpuVariant,
+                    supportsVision = model.spec.supportsVision,
+                    supportsAudio = model.spec.supportsAudio,
+                    backendPreference = currentSettings.backendPreference,
+                    systemPrompt = currentSettings.resolvedSystemPrompt(),
+                    sampling = currentChatSampling(),
+                    runtimeTuning = currentSettings.toEngineRuntimeTuning(),
+                    tools = mcpToolProviders,
+                    toolSignature = mcpToolSig
+                )
+
+                if (loadResult.isFailure) {
+                    _chatState.update {
+                        it.copy(
+                            isGenerating = false,
+                            searchStatus = null,
+                            error = loadResult.exceptionOrNull()?.message ?: "Failed to load ${model.spec.name}"
+                        )
+                    }
+                    return@launch
+                }
+
                 val images = listOfNotNull(imagePath)
+                val audios = listOfNotNull(audioPath)
                 val genTuning = currentSettings.toGenerationTuning()
                 val priorHistory = updatedMessages
                     .dropLast(1) // exclude current user message being sent now
@@ -628,6 +697,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 val contextLimit = engineState.value.estimatedContextLimit.coerceAtLeast(1024)
                 val incomingEstimate = (finalPrompt.length / 3) + 128 +
                     (if (images.isNotEmpty()) 320 else 0) +
+                    (if (audios.isNotEmpty()) 400 else 0) +
                     (if (genTuning.thinkingEnabled) genTuning.thinkingBudget.coerceAtMost(512) else 0)
 
                 if (currentTokens > 0 && currentTokens + incomingEstimate > (contextLimit * 0.78).toInt()) {
@@ -648,6 +718,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     engine.generateStream(
                         prompt = finalPrompt,
                         imagePaths = images,
+                        audioPaths = audios,
                         tuning = genTuning
                     ).collect { event ->
                         when (event) {
@@ -729,18 +800,19 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } catch (_: CancellationException) {
                 val partial = _chatState.value.streamingReply.trim()
-                if (partial.isNotEmpty()) {
+                val activeSid = _chatState.value.activeSessionId
+                if (partial.isNotEmpty() && activeSid != null) {
                     withContext(Dispatchers.IO) {
                         database.insertMessage(
-                            sessionId = sessionId,
+                            sessionId = activeSid,
                             isUser = false,
                             content = "$partial\n\n_(stopped)_",
                             modelName = model.spec.name,
                             backendLabel = engineState.value.activeBackend?.badgeLabel,
-                            sourcesJson = WebSourceSerializer.toJson(foundSources).ifBlank { null }
+                            sourcesJson = null
                         )
                     }
-                    val refreshed = withContext(Dispatchers.IO) { database.listMessages(sessionId) }
+                    val refreshed = withContext(Dispatchers.IO) { database.listMessages(activeSid) }
                     _chatState.update { it.copy(messages = refreshed) }
                 }
                 _chatState.update {
@@ -751,6 +823,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         isGenerating = false
                     )
                 }
+            } finally {
+                // Always clean up temporary voice clip after AI has processed it
+                AudioAttachmentHelper.cleanupClip(audioPath)
             }
         }
     }
@@ -773,6 +848,19 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         _compareState.update { it.copy(attachedImagePath = imagePath) }
     }
 
+    fun setCompareAudioAttachment(audioPath: String?, durationMs: Long = 0L) {
+        val previous = _compareState.value.attachedAudioPath
+        if (previous != null && previous != audioPath) {
+            AudioAttachmentHelper.cleanupClip(previous)
+        }
+        _compareState.update {
+            it.copy(
+                attachedAudioPath = audioPath,
+                attachedAudioDurationMs = if (audioPath != null) durationMs else 0L
+            )
+        }
+    }
+
     fun selectCompareModelA(modelId: String) {
         settingsStore.update { it.copy(compareModelAId = modelId) }
         val model = models.value.firstOrNull { it.spec.id == modelId }
@@ -792,8 +880,13 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     fun runSideBySideComparison() {
         val state = _compareState.value
         val imagePath = state.attachedImagePath
+        val audioPath = state.attachedAudioPath
         val prompt = state.prompt.trim().ifEmpty {
-            if (imagePath != null) "Describe what you see in this image." else ""
+            when {
+                audioPath != null -> "Listen carefully to this spoken voice clip in its original language and respond directly."
+                imagePath != null -> "Describe what you see in this image."
+                else -> ""
+            }
         }
         if (prompt.isEmpty() || state.isRunning) return
 
@@ -815,109 +908,118 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
-            _compareState.update {
-                it.copy(
-                    isRunning = true,
-                    selectedWinner = null,
-                    lastRunId = null,
-                    webSources = emptyList(),
-                    searchStatus = if (state.webSearchEnabled) "Searching web for both models..." else null,
-                    slotA = CompareSlotState(
-                        modelId = modelA.spec.id,
-                        modelName = modelA.spec.name,
-                        phase = CompareSlotPhase.LOADING
-                    ),
-                    slotB = CompareSlotState(
-                        modelId = modelB.spec.id,
-                        modelName = modelB.spec.name,
-                        phase = CompareSlotPhase.IDLE
+            try {
+                _compareState.update {
+                    it.copy(
+                        isRunning = true,
+                        selectedWinner = null,
+                        lastRunId = null,
+                        attachedAudioPath = null,
+                        attachedAudioDurationMs = 0L,
+                        webSources = emptyList(),
+                        searchStatus = if (state.webSearchEnabled) "Searching web for both models..." else null,
+                        slotA = CompareSlotState(
+                            modelId = modelA.spec.id,
+                            modelName = modelA.spec.name,
+                            phase = CompareSlotPhase.LOADING
+                        ),
+                        slotB = CompareSlotState(
+                            modelId = modelB.spec.id,
+                            modelName = modelB.spec.name,
+                            phase = CompareSlotPhase.IDLE
+                        )
                     )
-                )
-            }
+                }
 
-            var sources: List<WebSource> = emptyList()
-            val effectivePrompt = if (state.webSearchEnabled) {
-                webSearchClient.search(
-                    query = prompt,
-                    customSearxngBaseUrl = currentSettings.customSearchUrl,
-                    maxResults = currentSettings.webSearchDepth,
-                    onStatus = { status ->
-                        _compareState.update { it.copy(searchStatus = status) }
-                    }
-                )
-                    .onSuccess { res ->
-                        sources = res.sources
-                        val readDetail = if (res.pagesReadCount > 0) " · read ${res.pagesReadCount} pages" else ""
-                        _compareState.update {
-                            it.copy(
-                                webSources = res.sources,
-                                searchStatus = "${res.providerName}: ${res.sources.size} sources$readDetail"
-                            )
+                var sources: List<WebSource> = emptyList()
+                val effectivePrompt = if (state.webSearchEnabled) {
+                    webSearchClient.search(
+                        query = prompt,
+                        customSearxngBaseUrl = currentSettings.customSearchUrl,
+                        maxResults = currentSettings.webSearchDepth,
+                        onStatus = { status ->
+                            _compareState.update { it.copy(searchStatus = status) }
                         }
-                    }
-                    .onFailure {
-                        _compareState.update { it.copy(searchStatus = "Web search unavailable; running offline") }
-                    }
-                WebSearchClient.buildGroundedPrompt(prompt, sources)
-            } else {
-                prompt
-            }
-
-            val images = listOfNotNull(imagePath)
-
-            val resultA = runSingleCompareSlot(
-                model = modelA,
-                prompt = effectivePrompt,
-                imagePaths = images,
-                systemPrompt = systemPrompt,
-                sampling = sampling
-            ) { updatedSlot ->
-                _compareState.update { it.copy(slotA = updatedSlot) }
-            }
-
-            if (modelA.spec.id == modelB.spec.id) {
-                engine.resetConversation(systemPrompt, sampling)
-            }
-
-            val resultB = runSingleCompareSlot(
-                model = modelB,
-                prompt = effectivePrompt,
-                imagePaths = images,
-                systemPrompt = systemPrompt,
-                sampling = sampling
-            ) { updatedSlot ->
-                _compareState.update { it.copy(slotB = updatedSlot) }
-            }
-
-            val savedId = withContext(Dispatchers.IO) {
-                database.insertCompareRun(
-                    CompareRunEntity(
-                        id = 0L,
-                        prompt = prompt,
-                        modelAName = modelA.spec.name,
-                        modelBName = modelB.spec.name,
-                        outputA = resultA.output,
-                        outputB = resultB.output,
-                        backendA = resultA.backend?.badgeLabel ?: "-",
-                        backendB = resultB.backend?.badgeLabel ?: "-",
-                        tpsA = resultA.tokensPerSec,
-                        tpsB = resultB.tokensPerSec,
-                        ttftA = resultA.ttftMs,
-                        ttftB = resultB.ttftMs,
-                        winner = null,
-                        createdAt = System.currentTimeMillis()
                     )
-                )
-            }
-            val updatedHistory = withContext(Dispatchers.IO) { database.listCompareRuns() }
+                        .onSuccess { res ->
+                            sources = res.sources
+                            val readDetail = if (res.pagesReadCount > 0) " · read ${res.pagesReadCount} pages" else ""
+                            _compareState.update {
+                                it.copy(
+                                    webSources = res.sources,
+                                    searchStatus = "${res.providerName}: ${res.sources.size} sources$readDetail"
+                                )
+                            }
+                        }
+                        .onFailure {
+                            _compareState.update { it.copy(searchStatus = "Web search unavailable; running offline") }
+                        }
+                    WebSearchClient.buildGroundedPrompt(prompt, sources)
+                } else {
+                    prompt
+                }
 
-            _compareState.update {
-                it.copy(
-                    isRunning = false,
-                    searchStatus = null,
-                    lastRunId = savedId,
-                    history = updatedHistory
-                )
+                val images = listOfNotNull(imagePath)
+                val audios = listOfNotNull(audioPath)
+
+                val resultA = runSingleCompareSlot(
+                    model = modelA,
+                    prompt = effectivePrompt,
+                    imagePaths = images,
+                    audioPaths = audios,
+                    systemPrompt = systemPrompt,
+                    sampling = sampling
+                ) { updatedSlot ->
+                    _compareState.update { it.copy(slotA = updatedSlot) }
+                }
+
+                if (modelA.spec.id == modelB.spec.id) {
+                    engine.resetConversation(systemPrompt, sampling)
+                }
+
+                val resultB = runSingleCompareSlot(
+                    model = modelB,
+                    prompt = effectivePrompt,
+                    imagePaths = images,
+                    audioPaths = audios,
+                    systemPrompt = systemPrompt,
+                    sampling = sampling
+                ) { updatedSlot ->
+                    _compareState.update { it.copy(slotB = updatedSlot) }
+                }
+
+                val savedId = withContext(Dispatchers.IO) {
+                    database.insertCompareRun(
+                        CompareRunEntity(
+                            id = 0L,
+                            prompt = prompt,
+                            modelAName = modelA.spec.name,
+                            modelBName = modelB.spec.name,
+                            outputA = resultA.output,
+                            outputB = resultB.output,
+                            backendA = resultA.backend?.badgeLabel ?: "-",
+                            backendB = resultB.backend?.badgeLabel ?: "-",
+                            tpsA = resultA.tokensPerSec,
+                            tpsB = resultB.tokensPerSec,
+                            ttftA = resultA.ttftMs,
+                            ttftB = resultB.ttftMs,
+                            winner = null,
+                            createdAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+                val updatedHistory = withContext(Dispatchers.IO) { database.listCompareRuns() }
+
+                _compareState.update {
+                    it.copy(
+                        isRunning = false,
+                        searchStatus = null,
+                        lastRunId = savedId,
+                        history = updatedHistory
+                    )
+                }
+            } finally {
+                AudioAttachmentHelper.cleanupClip(audioPath)
             }
         }
     }
@@ -926,6 +1028,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         model: ModelEntry,
         prompt: String,
         imagePaths: List<String>,
+        audioPaths: List<String>,
         systemPrompt: String,
         sampling: SamplingParameters,
         onUpdate: (CompareSlotState) -> Unit
@@ -946,6 +1049,15 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return slot
         }
 
+        if (audioPaths.isNotEmpty() && !model.spec.supportsAudio) {
+            slot = slot.copy(
+                phase = CompareSlotPhase.ERROR,
+                error = "${model.spec.name} is text-only (pick Gemma 4 for native voice audio)."
+            )
+            onUpdate(slot)
+            return slot
+        }
+
         val currentSettings = settings.value
         val loadResult = engine.loadModel(
             modelId = model.spec.id,
@@ -953,6 +1065,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             modelPath = model.localPath!!,
             isTensorNpuModel = model.spec.isTensorNpuVariant,
             supportsVision = model.spec.supportsVision,
+            supportsAudio = model.spec.supportsAudio,
             backendPreference = currentSettings.backendPreference,
             systemPrompt = systemPrompt,
             sampling = sampling,
@@ -980,6 +1093,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             engine.generateStream(
                 prompt = prompt,
                 imagePaths = imagePaths,
+                audioPaths = audioPaths,
                 tuning = currentSettings.toGenerationTuning()
             ).collect { event ->
                 when (event) {
@@ -1045,6 +1159,20 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         _toolsState.update { it.copy(attachedImagePath = imagePath, error = null) }
     }
 
+    fun setToolAudioAttachment(audioPath: String?, durationMs: Long = 0L) {
+        val previous = _toolsState.value.attachedAudioPath
+        if (previous != null && previous != audioPath) {
+            AudioAttachmentHelper.cleanupClip(previous)
+        }
+        _toolsState.update {
+            it.copy(
+                attachedAudioPath = audioPath,
+                attachedAudioDurationMs = if (audioPath != null) durationMs else 0L,
+                error = null
+            )
+        }
+    }
+
     fun toggleToolWebSearch(enabled: Boolean) {
         _toolsState.update { it.copy(webSearchEnabled = enabled) }
     }
@@ -1060,11 +1188,23 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         return true
     }
 
+    fun switchToAudioModelForTools(): Boolean {
+        val audioModel = models.value.firstOrNull { it.isReady && it.spec.supportsAudio } ?: return false
+        selectToolModel(audioModel.spec.id)
+        _snackbarMessage.value = "Switched to ${audioModel.spec.name} (Native Audio)"
+        return true
+    }
+
     fun runSelectedTool() {
         val state = _toolsState.value
         val imagePath = state.attachedImagePath
+        val audioPath = state.attachedAudioPath
         val input = state.inputText.trim().ifEmpty {
-            if (imagePath != null) "Analyze this image for the selected task." else ""
+            when {
+                audioPath != null -> "Listen carefully to the spoken audio clip in its original language and perform the requested task."
+                imagePath != null -> "Analyze this image for the selected task."
+                else -> ""
+            }
         }
         if (input.isEmpty() || state.isRunning) return
 
@@ -1081,83 +1221,94 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
+        if (audioPath != null && !model.spec.supportsAudio) {
+            _toolsState.update {
+                it.copy(error = "${model.spec.name} is text-only. Switch to Gemma 4 E2B or E4B to process native voice clips.")
+            }
+            return
+        }
+
         val currentSettings = settings.value
         val tool = state.selectedTool
         val basePrompt = tool.buildUserPrompt(input, state.selectedOption)
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
-            _toolsState.update {
-                it.copy(
-                    isRunning = true,
-                    outputText = "",
-                    webSources = emptyList(),
-                    metrics = null,
-                    error = null,
-                    statusText = if (state.webSearchEnabled) "Searching the web..." else "Loading ${model.spec.name}..."
-                )
-            }
-
-            var sources: List<WebSource> = emptyList()
-            val builtPrompt = if (state.webSearchEnabled) {
-                webSearchClient.search(
-                    query = input,
-                    customSearxngBaseUrl = currentSettings.customSearchUrl,
-                    maxResults = currentSettings.webSearchDepth,
-                    onStatus = { status ->
-                        _toolsState.update { it.copy(statusText = status) }
-                    }
-                )
-                    .onSuccess { res ->
-                        sources = res.sources
-                        val readDetail = if (res.pagesReadCount > 0) " (${res.pagesReadCount} read)" else ""
-                        _toolsState.update {
-                            it.copy(
-                                webSources = res.sources,
-                                statusText = "${res.providerName}: ${res.sources.size} sources$readDetail · loading ${model.spec.name}..."
-                            )
-                        }
-                    }
-                    .onFailure {
-                        _toolsState.update { it.copy(statusText = "Web search skipped · running offline...") }
-                    }
-                WebSearchClient.buildGroundedPrompt(basePrompt, sources)
-            } else {
-                basePrompt
-            }
-
-            val loadResult = engine.loadModel(
-                modelId = model.spec.id,
-                modelName = model.spec.name,
-                modelPath = model.localPath!!,
-                isTensorNpuModel = model.spec.isTensorNpuVariant,
-                supportsVision = model.spec.supportsVision,
-                backendPreference = currentSettings.backendPreference,
-                systemPrompt = tool.systemPrompt,
-                sampling = tool.sampling,
-                runtimeTuning = currentSettings.toEngineRuntimeTuning()
-            )
-
-            if (loadResult.isFailure) {
+            try {
                 _toolsState.update {
                     it.copy(
-                        isRunning = false,
-                        statusText = null,
-                        error = loadResult.exceptionOrNull()?.message ?: "Failed to initialize model"
+                        isRunning = true,
+                        attachedAudioPath = null,
+                        attachedAudioDurationMs = 0L,
+                        outputText = "",
+                        webSources = emptyList(),
+                        metrics = null,
+                        error = null,
+                        statusText = if (state.webSearchEnabled) "Searching the web..." else "Loading ${model.spec.name}..."
                     )
                 }
-                return@launch
-            }
 
-            engine.resetConversation(tool.systemPrompt, tool.sampling)
-            _toolsState.update {
-                it.copy(statusText = "Running ${tool.title} on ${loadResult.getOrNull()?.badgeLabel}...")
-            }
+                var sources: List<WebSource> = emptyList()
+                val builtPrompt = if (state.webSearchEnabled) {
+                    webSearchClient.search(
+                        query = input,
+                        customSearxngBaseUrl = currentSettings.customSearchUrl,
+                        maxResults = currentSettings.webSearchDepth,
+                        onStatus = { status ->
+                            _toolsState.update { it.copy(statusText = status) }
+                        }
+                    )
+                        .onSuccess { res ->
+                            sources = res.sources
+                            val readDetail = if (res.pagesReadCount > 0) " (${res.pagesReadCount} read)" else ""
+                            _toolsState.update {
+                                it.copy(
+                                    webSources = res.sources,
+                                    statusText = "${res.providerName}: ${res.sources.size} sources$readDetail · loading ${model.spec.name}..."
+                                )
+                            }
+                        }
+                        .onFailure {
+                            _toolsState.update { it.copy(statusText = "Web search skipped · running offline...") }
+                        }
+                    WebSearchClient.buildGroundedPrompt(basePrompt, sources)
+                } else {
+                    basePrompt
+                }
 
-            try {
+                val loadResult = engine.loadModel(
+                    modelId = model.spec.id,
+                    modelName = model.spec.name,
+                    modelPath = model.localPath!!,
+                    isTensorNpuModel = model.spec.isTensorNpuVariant,
+                    supportsVision = model.spec.supportsVision,
+                    supportsAudio = model.spec.supportsAudio,
+                    backendPreference = currentSettings.backendPreference,
+                    systemPrompt = tool.systemPrompt,
+                    sampling = tool.sampling,
+                    runtimeTuning = currentSettings.toEngineRuntimeTuning()
+                )
+
+                if (loadResult.isFailure) {
+                    _toolsState.update {
+                        it.copy(
+                            isRunning = false,
+                            statusText = null,
+                            error = loadResult.exceptionOrNull()?.message ?: "Failed to initialize model"
+                        )
+                    }
+                    return@launch
+                }
+
+                engine.resetConversation(tool.systemPrompt, tool.sampling)
+                _toolsState.update {
+                    it.copy(statusText = "Running ${tool.title} on ${loadResult.getOrNull()?.badgeLabel}...")
+                }
+
                 engine.generateStream(
                     prompt = builtPrompt,
                     imagePaths = listOfNotNull(imagePath),
+                    audioPaths = listOfNotNull(audioPath),
                     tuning = currentSettings.toGenerationTuning()
                 ).collect { event ->
                     when (event) {
@@ -1187,6 +1338,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } catch (_: CancellationException) {
                 _toolsState.update { it.copy(isRunning = false, statusText = null) }
+            } finally {
+                AudioAttachmentHelper.cleanupClip(audioPath)
             }
         }
     }

@@ -35,7 +35,8 @@ data class AppSettings(
     val persona: SystemPersona = SystemPersona.BALANCED,
     val customSystemPrompt: String = "",
     val webSearchDepth: Int = 5,
-    val webSearchDefaultOn: Boolean = false
+    val webSearchDefaultOn: Boolean = false,
+    val hasCompletedOnboarding: Boolean = false
 ) {
     fun resolvedSystemPrompt(): String {
         return if (persona == SystemPersona.CUSTOM && customSystemPrompt.isNotBlank()) {
@@ -108,7 +109,8 @@ class SettingsStore(context: Context) {
             persona = persona,
             customSystemPrompt = prefs.getString(KEY_CUSTOM_SYSTEM_PROMPT, "").orEmpty(),
             webSearchDepth = prefs.getInt(KEY_WEB_DEPTH, 5),
-            webSearchDefaultOn = prefs.getBoolean(KEY_WEB_DEFAULT_ON, false)
+            webSearchDefaultOn = prefs.getBoolean(KEY_WEB_DEFAULT_ON, false),
+            hasCompletedOnboarding = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
         )
     }
 
@@ -136,6 +138,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_CUSTOM_SYSTEM_PROMPT, updated.customSystemPrompt)
             .putInt(KEY_WEB_DEPTH, updated.webSearchDepth)
             .putBoolean(KEY_WEB_DEFAULT_ON, updated.webSearchDefaultOn)
+            .putBoolean(KEY_ONBOARDING_DONE, updated.hasCompletedOnboarding)
             .apply()
         _settings.value = updated
     }
@@ -163,5 +166,6 @@ class SettingsStore(context: Context) {
         private const val KEY_CUSTOM_SYSTEM_PROMPT = "custom_system_prompt"
         private const val KEY_WEB_DEPTH = "web_search_depth"
         private const val KEY_WEB_DEFAULT_ON = "web_search_default_on"
+        private const val KEY_ONBOARDING_DONE = "has_completed_onboarding"
     }
 }

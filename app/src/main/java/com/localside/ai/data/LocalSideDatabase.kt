@@ -318,6 +318,7 @@ class LocalSideDatabase(context: Context) : SQLiteOpenHelper(
             while (cursor.moveToNext()) {
                 val fileName = cursor.getString(2)
                 val supportsVision = ModelCatalog.inferVisionSupport(fileName)
+                val supportsAudio = ModelCatalog.inferAudioSupport(fileName)
                 out += CatalogModelSpec(
                     id = cursor.getString(0),
                     name = cursor.getString(1),
@@ -333,7 +334,12 @@ class LocalSideDatabase(context: Context) : SQLiteOpenHelper(
                     contextTokens = 4096,
                     isTensorNpuVariant = cursor.getInt(5) == 1,
                     supportsVision = supportsVision,
-                    badgeText = if (supportsVision) "Custom · Vision" else "Local / Custom",
+                    supportsAudio = supportsAudio,
+                    badgeText = when {
+                        supportsVision && supportsAudio -> "Custom · Vision · Audio"
+                        supportsVision -> "Custom · Vision"
+                        else -> "Local / Custom"
+                    },
                     isCustom = true
                 )
             }

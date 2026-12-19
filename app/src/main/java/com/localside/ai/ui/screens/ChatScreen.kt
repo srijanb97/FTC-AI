@@ -68,6 +68,8 @@ import com.localside.ai.search.WebSource
 import com.localside.ai.search.WebSourceSerializer
 import com.localside.ai.ui.components.CompactIconButton
 import com.localside.ai.ui.components.CompactPill
+import com.localside.ai.ui.components.ComposerPlusAction
+import com.localside.ai.ui.components.ComposerPlusMenuButton
 import com.localside.ai.ui.components.FormatUtils
 import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.LocalImageThumbnail
@@ -76,7 +78,9 @@ import com.localside.ai.ui.components.McpQuickSheet
 import com.localside.ai.ui.components.ModelPickerBottomSheet
 import com.localside.ai.ui.components.NeonHomeEmptyState
 import com.localside.ai.ui.components.NeonNoModelsWelcomeCard
+import com.localside.ai.ui.components.PendingAudioBar
 import com.localside.ai.ui.components.PendingImageBar
+import com.localside.ai.ui.components.VoiceRecordingBar
 import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
 import com.localside.ai.ui.viewmodel.AppTab
@@ -96,6 +100,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
         readyModels.firstOrNull { it.spec.id == settings.selectedChatModelId } ?: readyModels.firstOrNull()
     }
     val hasAnyVisionModel = remember(readyModels) { readyModels.any { it.spec.supportsVision } }
+    val hasAnyAudioModel = remember(readyModels) { readyModels.any { it.spec.supportsAudio } }
     val activeMcpToolsCount = remember(mcpServers) { mcpServers.filter { it.enabled }.sumOf { it.tools.size } }
 
     var input by remember { mutableStateOf("") }
@@ -107,9 +112,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
 
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setChatAttachment(path) },
-        onVoiceResult = { spoken ->
-            input = if (input.isBlank()) spoken else "$input $spoken"
-        },
+        onAudioAttached = { path, durationMs -> viewModel.setChatAudioAttachment(path, durationMs) },
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
@@ -251,6 +254,29 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
             }
         }
 
+        if (mediaController.isRecordingAudio) {
+            VoiceRecordingBar(
+                elapsedMs = mediaController.recordingElapsedMs,
+                amplitude = mediaController.recordingAmplitude,
+                onCancel = { mediaController.cancelAudioRecording() },
+                onDone = { mediaController.stopAndAttachAudio() }
+            )
+        }
+
+        chatState.attachedAudioPath?.let { audioPath ->
+            PendingAudioBar(
+                audioPath = audioPath,
+                durationMs = chatState.attachedAudioDurationMs,
+                audioSupportedByCurrentModel = selectedModel?.spec?.supportsAudio == true,
+                onRemove = { viewModel.setChatAudioAttachment(null) },
+                onSwitchToAudioModel = if (hasAnyAudioModel) {
+                    { viewModel.switchToAudioModelForChat() }
+                } else {
+                    { viewModel.selectTab(AppTab.MODELS) }
+                }
+            )
+        }
+
         chatState.attachedImagePath?.let { path ->
             PendingImageBar(
                 imagePath = path,
@@ -264,7 +290,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
             )
         }
 
-        // Minimalist Antigravity-style unified composer pill
+        // Minimalist Antigravity-style unified composer pill with + dropdown
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -282,10 +308,10 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (input.isEmpty()) {
                         Text(
-                            text = if (chatState.webSearchEnabled) {
-                                "Ask anything (web search on)..."
-                            } else {
-                                "Ask anything..."
+                            text = when {
+                                chatState.attachedAudioPath != null -> "Add instruction (e.g., Translate this sentence)..."
+                                chatState.webSearchEnabled -> "Ask anything (web search on)..."
+                                else -> "Ask anything..."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -305,50 +331,84 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                     )
                 }
 
-                // Compact icon-only action strip
+                // Clean + dropdown & active chips on left, Send / Stop on right
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CompactIconButton(
-                            icon = Icons.Default.Public,
-                            contentDescription = "Toggle web search",
-                            active = chatState.webSearchEnabled,
-                            onClick = { viewModel.toggleChatWebSearch(!chatState.webSearchEnabled) },
-                            size = 32.dp,
-                            iconSize = 16.dp
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val plusActions = listOf(
+                            ComposerPlusAction(
+                                icon = Icons.Default.Mic,
+                                title = if (mediaController.isRecordingAudio) "Stop & Attach Voice" else "Record Voice Clip",
+                                subtitle = "Raw audio · any language, no transliteration",
+                                active = mediaController.isRecordingAudio || chatState.attachedAudioPath != null,
+                                onClick = {
+                                    if (mediaController.isRecordingAudio) {
+                                        mediaController.stopAndAttachAudio()
+                                    } else {
+                                        mediaController.startAudioRecording()
+                                    }
+                                }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.CameraAlt,
+                                title = "Camera",
+                                subtitle = "Take a photo for Gemma 4 Vision",
+                                onClick = { mediaController.openCamera() }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.Image,
+                                title = "Photo Gallery",
+                                subtitle = "Attach an image or screenshot",
+                                onClick = { mediaController.openGallery() }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.Public,
+                                title = "Web Search",
+                                subtitle = "Live web & breaking news grounding",
+                                badge = if (chatState.webSearchEnabled) "ON" else "OFF",
+                                active = chatState.webSearchEnabled,
+                                dividerBefore = true,
+                                onClick = { viewModel.toggleChatWebSearch(!chatState.webSearchEnabled) }
+                            ),
+                            ComposerPlusAction(
+                                icon = Icons.Default.Extension,
+                                title = "MCP Tools",
+                                subtitle = "Built-in & remote MCP servers",
+                                badge = if (chatState.mcpEnabled && activeMcpToolsCount > 0) "$activeMcpToolsCount ON" else "OFF",
+                                active = chatState.mcpEnabled && activeMcpToolsCount > 0,
+                                onClick = { showMcpSheet = true }
+                            )
                         )
-                        CompactIconButton(
-                            icon = Icons.Default.Extension,
-                            contentDescription = "MCP tools",
-                            active = chatState.mcpEnabled && activeMcpToolsCount > 0,
-                            onClick = { showMcpSheet = true },
-                            size = 32.dp,
-                            iconSize = 16.dp
+                        ComposerPlusMenuButton(
+                            actions = plusActions,
+                            hasActiveFeature = chatState.webSearchEnabled ||
+                                mediaController.isRecordingAudio ||
+                                chatState.attachedAudioPath != null ||
+                                chatState.attachedImagePath != null
                         )
-                        CompactIconButton(
-                            icon = Icons.Default.CameraAlt,
-                            contentDescription = "Camera",
-                            onClick = { mediaController.openCamera() },
-                            size = 32.dp,
-                            iconSize = 16.dp
-                        )
-                        CompactIconButton(
-                            icon = Icons.Default.Image,
-                            contentDescription = "Attach image",
-                            onClick = { mediaController.openGallery() },
-                            size = 32.dp,
-                            iconSize = 16.dp
-                        )
-                        CompactIconButton(
-                            icon = Icons.Default.Mic,
-                            contentDescription = "Voice input",
-                            onClick = { mediaController.startVoiceInput() },
-                            size = 32.dp,
-                            iconSize = 16.dp
-                        )
+
+                        if (chatState.webSearchEnabled) {
+                            CompactPill(
+                                text = "Web",
+                                selected = true,
+                                icon = Icons.Default.Public,
+                                onClick = { viewModel.toggleChatWebSearch(false) }
+                            )
+                        }
+                        if (chatState.mcpEnabled && activeMcpToolsCount > 0) {
+                            CompactPill(
+                                text = "MCP ($activeMcpToolsCount)",
+                                selected = true,
+                                icon = Icons.Default.Extension,
+                                onClick = { showMcpSheet = true }
+                            )
+                        }
                     }
 
                     if (chatState.isGenerating) {
@@ -362,13 +422,17 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             iconSize = 17.dp
                         )
                     } else {
-                        val canSend = (input.isNotBlank() || chatState.attachedImagePath != null) && readyModels.isNotEmpty()
+                        val canSend = (
+                            input.isNotBlank() ||
+                                chatState.attachedImagePath != null ||
+                                chatState.attachedAudioPath != null
+                            ) && readyModels.isNotEmpty() && !mediaController.isRecordingAudio
                         CompactIconButton(
                             icon = Icons.Default.ArrowUpward,
                             contentDescription = "Send",
                             onClick = {
                                 val toSend = input.trim()
-                                if (toSend.isNotEmpty() || chatState.attachedImagePath != null) {
+                                if (toSend.isNotEmpty() || chatState.attachedImagePath != null || chatState.attachedAudioPath != null) {
                                     input = ""
                                     viewModel.sendChatMessage(toSend)
                                 }

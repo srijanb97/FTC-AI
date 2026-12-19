@@ -6,17 +6,26 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import com.localside.ai.engine.DeviceHardwareProfile
+import com.localside.ai.service.ModelDownloadService
+import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +48,9 @@ class ModelRepository(
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -113,131 +124,181 @@ class ModelRepository(
 
         cancelledIds.remove(modelId)
 
+        val initialPart = File(modelsDir, "${spec.fileName}.part")
+        updateProgress(
+            modelId,
+            ModelDownloadProgress(
+                status = DownloadStatus.DOWNLOADING,
+                bytesDownloaded = if (initialPart.exists()) initialPart.length() else 0L,
+                totalBytes = spec.expectedSizeBytes
+            )
+        )
+        // Promote process to Foreground Service (dataSync) so switching apps never kills the socket
+        ModelDownloadService.start(appContext)
+
         val job = scope.launch {
             val targetFile = File(modelsDir, spec.fileName)
             val partFile = File(modelsDir, "${spec.fileName}.part")
-            val existingBytes = if (partFile.exists()) partFile.length() else 0L
-
-            updateProgress(
-                modelId,
-                ModelDownloadProgress(
-                    status = DownloadStatus.DOWNLOADING,
-                    bytesDownloaded = existingBytes,
-                    totalBytes = spec.expectedSizeBytes
-                )
-            )
 
             try {
-                val requestBuilder = Request.Builder()
-                    .url(spec.downloadUrl)
-                    .header("User-Agent", "LocalSideAI-Android/1.0")
+                var attempt = 0
+                val maxAutoRetries = 6
 
-                if (existingBytes > 0L) {
-                    requestBuilder.header("Range", "bytes=$existingBytes-")
-                }
-
-                val hfToken = settingsStore.settings.value.huggingFaceToken.trim()
-                if (hfToken.isNotEmpty() && spec.downloadUrl.contains("huggingface.co")) {
-                    requestBuilder.header("Authorization", "Bearer $hfToken")
-                }
-
-                val call = httpClient.newCall(requestBuilder.build())
-                activeCalls[modelId] = call
-                if (cancelledIds.contains(modelId)) {
-                    call.cancel()
-                    throw CancellationException("Download paused")
-                }
-
-                call.execute().use { response ->
+                while (true) {
+                    ensureActive()
                     if (cancelledIds.contains(modelId)) {
                         throw CancellationException("Download paused")
                     }
 
-                    if (response.code == 416 && partFile.exists() && partFile.length() > 1_000_000L) {
-                        partFile.renameTo(targetFile)
-                        progressMap.remove(modelId)
-                        refresh()
-                        return@launch
-                    }
+                    val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                    updateProgress(
+                        modelId,
+                        ModelDownloadProgress(
+                            status = DownloadStatus.DOWNLOADING,
+                            bytesDownloaded = existingBytes,
+                            totalBytes = spec.expectedSizeBytes
+                        )
+                    )
 
-                    if (!response.isSuccessful) {
-                        val hint = when (response.code) {
-                            401, 403 -> "Authentication required (add your Hugging Face token in Settings for gated models)."
-                            404 -> "Model file not found at URL (HTTP 404)."
-                            else -> "Download failed with HTTP ${response.code}."
+                    try {
+                        val requestBuilder = Request.Builder()
+                            .url(spec.downloadUrl)
+                            .header("User-Agent", "FTC-AI-Android/1.1")
+
+                        if (existingBytes > 0L) {
+                            requestBuilder.header("Range", "bytes=$existingBytes-")
                         }
-                        throw IOException(hint)
-                    }
 
-                    val isResumed = response.code == 206 && existingBytes > 0L
-                    val body = response.body ?: throw IOException("Empty response body.")
-                    val contentLength = body.contentLength()
-                    val totalExpected = when {
-                        contentLength > 0L && isResumed -> existingBytes + contentLength
-                        contentLength > 0L -> contentLength
-                        else -> spec.expectedSizeBytes
-                    }
+                        val hfToken = settingsStore.settings.value.huggingFaceToken.trim()
+                        if (hfToken.isNotEmpty() && spec.downloadUrl.contains("huggingface.co")) {
+                            requestBuilder.header("Authorization", "Bearer $hfToken")
+                        }
 
-                    val remainingNeeded = (totalExpected - if (isResumed) existingBytes else 0L).coerceAtLeast(0L)
-                    if (remainingNeeded > getAvailableStorageBytes()) {
-                        throw IOException("Not enough free storage on device for ${spec.name}.")
-                    }
+                        val call = httpClient.newCall(requestBuilder.build())
+                        activeCalls[modelId] = call
+                        if (cancelledIds.contains(modelId)) {
+                            call.cancel()
+                            throw CancellationException("Download paused")
+                        }
 
-                    var downloaded = if (isResumed) existingBytes else 0L
-                    var lastEmitMs = SystemClock.elapsedRealtime()
-                    var lastEmitBytes = downloaded
+                        call.execute().use { response ->
+                            if (cancelledIds.contains(modelId)) {
+                                throw CancellationException("Download paused")
+                            }
 
-                    FileOutputStream(partFile, isResumed).use { fos ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                ensureActive()
-                                if (cancelledIds.contains(modelId)) {
-                                    throw CancellationException("Download paused by user")
+                            if (response.code == 416 && partFile.exists() && partFile.length() > 1_000_000L) {
+                                if (targetFile.exists()) targetFile.delete()
+                                partFile.renameTo(targetFile)
+                                progressMap.remove(modelId)
+                                refresh()
+                                return@launch
+                            }
+
+                            if (!response.isSuccessful) {
+                                val hint = when (response.code) {
+                                    401, 403 -> "Authentication required (add your Hugging Face token in Settings for gated models)."
+                                    404 -> "Model file not found at URL (HTTP 404)."
+                                    else -> "Download failed with HTTP ${response.code}."
                                 }
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                if (cancelledIds.contains(modelId)) {
-                                    throw CancellationException("Download paused by user")
-                                }
-                                fos.write(buffer, 0, read)
-                                downloaded += read
+                                throw IOException(hint)
+                            }
 
-                                val now = SystemClock.elapsedRealtime()
-                                val deltaMs = now - lastEmitMs
-                                if (deltaMs >= 250L && !cancelledIds.contains(modelId)) {
-                                    val speed = ((downloaded - lastEmitBytes) * 1000L) / deltaMs.coerceAtLeast(1L)
-                                    lastEmitMs = now
-                                    lastEmitBytes = downloaded
-                                    updateProgress(
-                                        modelId,
-                                        ModelDownloadProgress(
-                                            status = DownloadStatus.DOWNLOADING,
-                                            bytesDownloaded = downloaded,
-                                            totalBytes = totalExpected,
-                                            speedBytesPerSec = speed
-                                        )
-                                    )
+                            val isResumed = response.code == 206 && existingBytes > 0L
+                            val body = response.body ?: throw IOException("Empty response body.")
+                            val contentLength = body.contentLength()
+                            val totalExpected = when {
+                                contentLength > 0L && isResumed -> existingBytes + contentLength
+                                contentLength > 0L -> contentLength
+                                else -> spec.expectedSizeBytes
+                            }
+
+                            val remainingNeeded = (totalExpected - if (isResumed) existingBytes else 0L).coerceAtLeast(0L)
+                            if (remainingNeeded > getAvailableStorageBytes()) {
+                                throw IOException("Not enough free storage on device for ${spec.name}.")
+                            }
+
+                            var downloaded = if (isResumed) existingBytes else 0L
+                            var lastEmitMs = SystemClock.elapsedRealtime()
+                            var lastEmitBytes = downloaded
+
+                            FileOutputStream(partFile, isResumed).use { fos ->
+                                body.byteStream().use { input ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        ensureActive()
+                                        if (cancelledIds.contains(modelId)) {
+                                            throw CancellationException("Download paused by user")
+                                        }
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        if (cancelledIds.contains(modelId)) {
+                                            throw CancellationException("Download paused by user")
+                                        }
+                                        fos.write(buffer, 0, read)
+                                        downloaded += read
+
+                                        val now = SystemClock.elapsedRealtime()
+                                        val deltaMs = now - lastEmitMs
+                                        if (deltaMs >= 250L && !cancelledIds.contains(modelId)) {
+                                            val speed = ((downloaded - lastEmitBytes) * 1000L) / deltaMs.coerceAtLeast(1L)
+                                            lastEmitMs = now
+                                            lastEmitBytes = downloaded
+                                            updateProgress(
+                                                modelId,
+                                                ModelDownloadProgress(
+                                                    status = DownloadStatus.DOWNLOADING,
+                                                    bytesDownloaded = downloaded,
+                                                    totalBytes = totalExpected,
+                                                    speedBytesPerSec = speed
+                                                )
+                                            )
+                                        }
+                                    }
+                                    fos.flush()
                                 }
                             }
-                            fos.flush()
+
+                            if (cancelledIds.contains(modelId)) {
+                                throw CancellationException("Download paused by user")
+                            }
+
+                            if (totalExpected > 0L && partFile.length() < (totalExpected * 0.98).toLong()) {
+                                throw EOFException(
+                                    "Download stream interrupted early (${partFile.length()} of $totalExpected bytes)."
+                                )
+                            }
+
+                            if (targetFile.exists()) targetFile.delete()
+                            if (!partFile.renameTo(targetFile)) {
+                                throw IOException("Could not finalize downloaded model file.")
+                            }
+                            progressMap.remove(modelId)
+                            refresh()
+                            return@launch
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Throwable) {
+                        if (cancelledIds.contains(modelId)) {
+                            throw CancellationException("Download paused by user")
+                        }
+                        if (attempt < maxAutoRetries && isTransientNetworkError(e)) {
+                            attempt++
+                            val backoffMs = (1_500L * attempt).coerceAtMost(6_000L)
+                            updateProgress(
+                                modelId,
+                                ModelDownloadProgress(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    bytesDownloaded = if (partFile.exists()) partFile.length() else 0L,
+                                    totalBytes = spec.expectedSizeBytes,
+                                    speedBytesPerSec = 0L
+                                )
+                            )
+                            delay(backoffMs)
+                            continue
+                        }
+                        throw e
                     }
-
-                    if (cancelledIds.contains(modelId)) {
-                        throw CancellationException("Download paused by user")
-                    }
-
-                    if (totalExpected > 0L && partFile.length() < (totalExpected * 0.98).toLong()) {
-                        throw IOException("Download ended early (${partFile.length()} of $totalExpected bytes). Tap Resume to continue.")
-                    }
-
-                    if (targetFile.exists()) targetFile.delete()
-                    if (!partFile.renameTo(targetFile)) {
-                        throw IOException("Could not finalize downloaded model file.")
-                    }
-                    progressMap.remove(modelId)
-                    refresh()
                 }
             } catch (ce: CancellationException) {
                 progressMap.remove(modelId)
@@ -266,6 +327,31 @@ class ModelRepository(
             }
         }
         activeJobs[modelId] = job
+    }
+
+    private fun isTransientNetworkError(e: Throwable): Boolean {
+        if (e is SocketException ||
+            e is SocketTimeoutException ||
+            e is SSLException ||
+            e is EOFException ||
+            e is ProtocolException ||
+            e is InterruptedIOException ||
+            e is UnknownHostException
+        ) {
+            return true
+        }
+        val msg = e.message?.lowercase().orEmpty()
+        return msg.contains("software caused connection abort") ||
+            msg.contains("connection reset") ||
+            msg.contains("broken pipe") ||
+            msg.contains("unexpected end of stream") ||
+            msg.contains("timeout")
+    }
+
+    /** Pauses all currently active downloads (e.g., from the background notification Pause button). */
+    fun pauseAllDownloads() {
+        val activeIds = (activeJobs.keys + activeCalls.keys).toSet()
+        activeIds.forEach { cancelDownload(it) }
     }
 
     /** Pauses the active download immediately while preserving partial bytes for resume. */
@@ -345,6 +431,7 @@ class ModelRepository(
             val actualBytes = destFile.length()
             val isTensorNpu = sanitizedName.contains("google_tensor", ignoreCase = true)
             val supportsVision = ModelCatalog.inferVisionSupport(sanitizedName)
+            val supportsAudio = ModelCatalog.inferAudioSupport(sanitizedName)
             val prettyName = sanitizedName.substringBeforeLast('.').replace('_', ' ')
             val spec = CatalogModelSpec(
                 id = "custom_${UUID.randomUUID().toString().take(8)}",
@@ -361,6 +448,7 @@ class ModelRepository(
                 contextTokens = 4096,
                 isTensorNpuVariant = isTensorNpu,
                 supportsVision = supportsVision,
+                supportsAudio = supportsAudio,
                 badgeText = if (supportsVision) "Imported · Vision" else "Imported",
                 isCustom = true
             )
@@ -390,6 +478,7 @@ class ModelRepository(
             val safeFile = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val isTensorNpu = safeFile.contains("google_tensor", ignoreCase = true)
             val supportsVision = forceVision ?: ModelCatalog.inferVisionSupport(safeFile)
+            val supportsAudio = ModelCatalog.inferAudioSupport(safeFile)
             val spec = CatalogModelSpec(
                 id = "url_${UUID.randomUUID().toString().take(8)}",
                 name = displayName.trim().ifBlank { safeFile.substringBeforeLast('.').replace('_', ' ') },
@@ -405,6 +494,7 @@ class ModelRepository(
                 contextTokens = 4096,
                 isTensorNpuVariant = isTensorNpu,
                 supportsVision = supportsVision,
+                supportsAudio = supportsAudio,
                 badgeText = if (supportsVision) "Custom · Vision" else "Custom HF",
                 isCustom = true
             )

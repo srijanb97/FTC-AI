@@ -8,6 +8,7 @@ import com.localside.ai.engine.DeviceHardwareProfile
 import com.localside.ai.engine.LocalInferenceEngine
 import com.localside.ai.mcp.McpManager
 import com.localside.ai.search.WebSearchClient
+import com.localside.ai.util.AudioAttachmentHelper
 
 class AppContainer(application: Application) {
     val hardwareProfile: DeviceHardwareProfile = DeviceHardwareProfile.detect(application)
@@ -33,6 +34,7 @@ class LocalSideApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AudioAttachmentHelper.cleanupOldClips(this)
         container = AppContainer(this)
     }
 

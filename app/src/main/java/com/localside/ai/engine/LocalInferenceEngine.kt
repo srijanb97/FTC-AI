@@ -5,12 +5,15 @@ import android.os.SystemClock
 import android.util.Log
 import com.google.ai.edge.litertlm.ActivationDataType
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.BackendType
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Modality
+import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.NoRepeatNgramConfig
 import com.google.ai.edge.litertlm.RepetitionPenaltyConfig
 import com.google.ai.edge.litertlm.SamplerConfig
@@ -41,6 +44,7 @@ data class LoadedModelState(
     val modelPath: String? = null,
     val activeBackend: ActiveBackend? = null,
     val visionEnabled: Boolean = false,
+    val audioEnabled: Boolean = false,
     val isLoading: Boolean = false,
     val isGenerating: Boolean = false,
     val conversationTokens: Int = 0,
@@ -52,9 +56,10 @@ data class LoadedModelState(
 
 /**
  * Owns LiteRT-LM Engine and Conversation strictly on a single background executor thread.
- * Supports Pixel Tensor NPU + GPU -> CPU fallback, Gemma 4 multimodal vision, speculative decoding,
- * custom context window, activation precision, thinking/reasoning budget, repetition guards,
- * dynamic MCP tool calling via OpenApiTool/ToolProvider, and automatic sliding-window context rollover.
+ * Supports Pixel Tensor NPU + GPU -> CPU fallback, Gemma 4 multimodal vision & native audio,
+ * speculative decoding, custom context window, activation precision, thinking/reasoning budget,
+ * repetition guards, dynamic MCP tool calling via OpenApiTool/ToolProvider, and automatic
+ * sliding-window context rollover.
  */
 class LocalInferenceEngine(
     context: Context,
@@ -74,6 +79,7 @@ class LocalInferenceEngine(
     private var currentModelName: String? = null
     private var currentBackend: ActiveBackend? = null
     private var currentVisionEnabled: Boolean = false
+    private var currentAudioEnabled: Boolean = false
     private var currentRuntimeTuning: EngineRuntimeTuning = EngineRuntimeTuning()
     private var currentSystemPrompt: String = DEFAULT_SYSTEM_PROMPT
     private var currentSampling: SamplingParameters = SamplingParameters.BALANCED
@@ -92,6 +98,7 @@ class LocalInferenceEngine(
         modelPath: String,
         isTensorNpuModel: Boolean,
         supportsVision: Boolean = false,
+        supportsAudio: Boolean = false,
         backendPreference: BackendPreference,
         systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
         sampling: SamplingParameters = SamplingParameters.BALANCED,
@@ -108,14 +115,14 @@ class LocalInferenceEngine(
                 return@withLock Result.failure(IllegalStateException(msg))
             }
 
-            // Reuse warm engine if same model, vision capability, and engine tuning match
+            // Reuse warm engine if same model, modality capabilities, and engine tuning match
             if (!forceReload &&
                 engine != null &&
                 currentModelPath == modelPath &&
                 currentBackend != null &&
                 currentRuntimeTuning == runtimeTuning
             ) {
-                if (!supportsVision || currentVisionEnabled) {
+                if ((!supportsVision || currentVisionEnabled) && (!supportsAudio || currentAudioEnabled)) {
                     if (systemPrompt != currentSystemPrompt ||
                         sampling != currentSampling ||
                         toolSignature != currentToolSignature
@@ -150,6 +157,21 @@ class LocalInferenceEngine(
                 isLoading = true,
                 statusMessage = "Loading $modelName..."
             )
+
+            // Probe actual modalities & audio backends from the .litertlm bundle header
+            var probedHasAudio: Boolean? = null
+            var probedAudioBackends: List<BackendType> = emptyList()
+            runCatching {
+                ModelInfo.from(modelPath).use { info ->
+                    probedHasAudio = info.inputModalities().audio
+                    if (probedHasAudio == true) {
+                        probedAudioBackends = info.supportedBackends(Modality.AUDIO)
+                    }
+                }
+            }.onFailure { err ->
+                Log.d(TAG, "ModelInfo probe skipped for $modelName: ${err.message}")
+            }
+            val effectiveSupportsAudio = probedHasAudio ?: supportsAudio
 
             val requestedMaxTokens = runtimeTuning.maxContextTokens.takeIf { it > 0 && !isTensorNpuModel }
             val requestedSpeculative = when (runtimeTuning.speculative) {
@@ -194,27 +216,61 @@ class LocalInferenceEngine(
                         }
                     }
 
-                val visionAttempts: List<Pair<Backend?, Boolean>> = if (supportsVision) {
-                    val primaryVision = toLiteRtBackend(candidate)
-                    buildList {
-                        add(primaryVision to true)
-                        if (candidate != ActiveBackend.CPU) {
-                            add(Backend.CPU() to true)
-                        }
-                        add(null to false)
+                val preferredAudioBackend: Backend? = if (effectiveSupportsAudio) {
+                    when {
+                        probedAudioBackends.contains(BackendType.CPU) -> Backend.CPU()
+                        probedAudioBackends.contains(BackendType.NPU) && candidate == ActiveBackend.TENSOR_NPU ->
+                            Backend.NPU(nativeLibraryDir = nativeLibDir)
+                        probedAudioBackends.contains(BackendType.GPU) -> Backend.GPU()
+                        else -> Backend.CPU()
                     }
                 } else {
-                    listOf(null to false)
+                    null
                 }
 
-                for ((visionBackend, visionActive) in visionAttempts) {
+                // Modality matrix: try Vision + Audio first, then gracefully degrade if an encoder isn't present
+                data class ModalityAttempt(
+                    val visionBackend: Backend?,
+                    val visionActive: Boolean,
+                    val audioBackend: Backend?,
+                    val audioActive: Boolean
+                )
+
+                val modalityAttempts: List<ModalityAttempt> = buildList {
+                    val primaryVision = if (supportsVision) toLiteRtBackend(candidate) else null
+                    if (supportsVision && preferredAudioBackend != null) {
+                        add(ModalityAttempt(primaryVision, true, preferredAudioBackend, true))
+                        if (candidate != ActiveBackend.CPU) {
+                            add(ModalityAttempt(Backend.CPU(), true, preferredAudioBackend, true))
+                        }
+                        add(ModalityAttempt(primaryVision, true, null, false))
+                        if (candidate != ActiveBackend.CPU) {
+                            add(ModalityAttempt(Backend.CPU(), true, null, false))
+                        }
+                        add(ModalityAttempt(null, false, null, false))
+                    } else if (supportsVision) {
+                        add(ModalityAttempt(primaryVision, true, null, false))
+                        if (candidate != ActiveBackend.CPU) {
+                            add(ModalityAttempt(Backend.CPU(), true, null, false))
+                        }
+                        add(ModalityAttempt(null, false, null, false))
+                    } else if (preferredAudioBackend != null) {
+                        add(ModalityAttempt(null, false, preferredAudioBackend, true))
+                        add(ModalityAttempt(null, false, null, false))
+                    } else {
+                        add(ModalityAttempt(null, false, null, false))
+                    }
+                }
+
+                for (modality in modalityAttempts) {
                     for ((maxTokens, specConfig, actType) in tuningPasses) {
                         var candidateEngine: Engine? = null
                         try {
                             _state.value = _state.value.copy(
                                 statusMessage = buildString {
                                     append("Initializing $modelName on ${candidate.badgeLabel}")
-                                    if (visionActive) append(" · Vision")
+                                    if (modality.visionActive) append(" · Vision")
+                                    if (modality.audioActive) append(" · Audio")
                                     append("...")
                                 }
                             )
@@ -222,9 +278,10 @@ class LocalInferenceEngine(
                             val config = EngineConfig(
                                 modelPath = modelPath,
                                 backend = litertBackend,
-                                visionBackend = visionBackend,
+                                visionBackend = modality.visionBackend,
+                                audioBackend = modality.audioBackend,
                                 maxNumTokens = maxTokens,
-                                maxNumImages = if (visionActive) 4 else null,
+                                maxNumImages = if (modality.visionActive) 4 else null,
                                 cacheDir = appContext.cacheDir.absolutePath,
                                 activationDataType = actType,
                                 speculativeDecodingConfig = specConfig
@@ -247,7 +304,8 @@ class LocalInferenceEngine(
                             currentModelPath = modelPath
                             currentModelName = modelName
                             currentBackend = candidate
-                            currentVisionEnabled = visionActive
+                            currentVisionEnabled = modality.visionActive
+                            currentAudioEnabled = modality.audioActive
                             currentRuntimeTuning = runtimeTuning
                             currentSystemPrompt = safeSystemPrompt
                             currentSampling = sampling
@@ -265,7 +323,8 @@ class LocalInferenceEngine(
                                 modelName = modelName,
                                 modelPath = modelPath,
                                 activeBackend = candidate,
-                                visionEnabled = visionActive,
+                                visionEnabled = modality.visionActive,
+                                audioEnabled = modality.audioActive,
                                 isLoading = false,
                                 isGenerating = false,
                                 conversationTokens = initialTokens,
@@ -273,16 +332,20 @@ class LocalInferenceEngine(
                                 activeToolCount = attachedToolCount,
                                 statusMessage = buildString {
                                     append("Ready on ${candidate.badgeLabel}")
-                                    if (visionActive) append(" · Vision")
+                                    if (modality.visionActive) append(" · Vision")
+                                    if (modality.audioActive) append(" · Audio")
                                     if (attachedToolCount > 0) append(" · $attachedToolCount MCP")
                                 }
                             )
-                            Log.i(TAG, "Loaded $modelName on ${candidate.badgeLabel} (vision=$visionActive, mcpTools=$attachedToolCount)")
+                            Log.i(
+                                TAG,
+                                "Loaded $modelName on ${candidate.badgeLabel} (vision=${modality.visionActive}, audio=${modality.audioActive}, mcpTools=$attachedToolCount)"
+                            )
                             return@withLock Result.success(candidate)
                         } catch (e: Throwable) {
                             Log.w(
                                 TAG,
-                                "Init failed for $modelName on ${candidate.badgeLabel} (vision=$visionActive): ${e.message}",
+                                "Init failed for $modelName on ${candidate.badgeLabel} (vision=${modality.visionActive}, audio=${modality.audioActive}): ${e.message}",
                                 e
                             )
                             lastFailure = e
@@ -373,6 +436,7 @@ class LocalInferenceEngine(
     fun generateStream(
         prompt: String,
         imagePaths: List<String> = emptyList(),
+        audioPaths: List<String> = emptyList(),
         tuning: GenerationTuning = GenerationTuning()
     ): Flow<StreamEvent> = callbackFlow {
         withContext(dispatcher) {
@@ -391,6 +455,17 @@ class LocalInferenceEngine(
                     trySend(
                         StreamEvent.Error(
                             "$activeName is text-only. Switch to Gemma 4 E2B or Gemma 4 E4B for image & camera understanding."
+                        )
+                    )
+                    close()
+                    return@withLock
+                }
+
+                val validAudio = audioPaths.filter { File(it).let { f -> f.exists() && f.length() > 44L } }
+                if (validAudio.isNotEmpty() && !currentAudioEnabled) {
+                    trySend(
+                        StreamEvent.Error(
+                            "$activeName does not support native voice audio. Switch to Gemma 4 E2B or Gemma 4 E4B for multilingual voice audio."
                         )
                     )
                     close()
@@ -419,7 +494,7 @@ class LocalInferenceEngine(
                 )
 
                 try {
-                    val stream = if (validImages.isEmpty()) {
+                    val stream = if (validImages.isEmpty() && validAudio.isEmpty()) {
                         activeConversation.sendMessageStream(
                             text = prompt,
                             repetitionPenaltyConfig = repConfig,
@@ -428,9 +503,17 @@ class LocalInferenceEngine(
                             thinkingConfig = thinkingConfig
                         )
                     } else {
+                        val defaultMultimodalPrompt = when {
+                            validAudio.isNotEmpty() && validImages.isNotEmpty() ->
+                                "Listen to the audio and inspect the image carefully, then respond."
+                            validAudio.isNotEmpty() ->
+                                "Listen carefully to this spoken audio clip in its original language and respond directly."
+                            else -> "Describe this image in detail."
+                        }
                         val parts = buildList<Content> {
                             validImages.forEach { path -> add(Content.ImageFile(path)) }
-                            add(Content.Text(prompt.ifBlank { "Describe this image in detail." }))
+                            validAudio.forEach { path -> add(Content.AudioFile(path)) }
+                            add(Content.Text(prompt.ifBlank { defaultMultimodalPrompt }))
                         }
                         activeConversation.sendMessageStream(
                             contents = Contents.of(parts),
@@ -649,6 +732,7 @@ class LocalInferenceEngine(
                 buildString {
                     append("Ready on $backendLabel")
                     if (currentVisionEnabled) append(" · Vision")
+                    if (currentAudioEnabled) append(" · Audio")
                     if (attachedToolCount > 0) append(" · $attachedToolCount MCP")
                 }
             } else {
@@ -673,6 +757,7 @@ class LocalInferenceEngine(
         currentModelName = null
         currentBackend = null
         currentVisionEnabled = false
+        currentAudioEnabled = false
         currentToolSignature = ""
         _state.value = LoadedModelState()
     }

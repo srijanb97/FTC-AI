@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
@@ -51,6 +52,7 @@ import com.localside.ai.ui.components.CompactIconButton
 import com.localside.ai.ui.components.CompactPill
 import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.McpServerRowCard
+import com.localside.ai.ui.components.SettingsWalkthroughSheet
 import com.localside.ai.ui.viewmodel.LocalSideViewModel
 import java.util.Locale
 
@@ -64,6 +66,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
     var customPromptInput by remember(settings.customSystemPrompt) { mutableStateOf(settings.customSystemPrompt) }
     var showFineSampling by remember { mutableStateOf(false) }
     var showAddMcpDialog by remember { mutableStateOf(false) }
+    var showHelpGuide by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -72,6 +75,36 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Header with Settings Guide (?) help icon
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Tap ? for a plain-English guide to every option",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            CompactIconButton(
+                icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                contentDescription = "Settings walkthrough guide",
+                active = showHelpGuide,
+                onClick = { showHelpGuide = true },
+                size = 34.dp,
+                iconSize = 18.dp
+            )
+        }
+
         // 1. Hardware summary
         MinimalSectionCard {
             Row(
@@ -504,6 +537,13 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
         AddMcpServerDialog(
             onDismiss = { showAddMcpDialog = false },
             onAdd = { name, url, token -> viewModel.addMcpServer(name, url, token) }
+        )
+    }
+
+    if (showHelpGuide) {
+        SettingsWalkthroughSheet(
+            onReplayWelcomeTour = { viewModel.replayOnboarding() },
+            onDismiss = { showHelpGuide = false }
         )
     }
 }
