@@ -367,4 +367,19 @@ class LocalSideCoreTests {
         assertTrue(cleaned.contains("• Item #1: C# and Kotlin updates are out."))
         assertTrue(cleaned.contains("Streaming bold without closing yet"))
     }
+
+    @Test
+    fun stripsAccidentalLeadingAssistantNamePrefixWithoutTouchingNormalSentences() {
+        val e = com.localside.ai.engine.LocalInferenceEngine
+        assertEquals("Here is your itinerary.", e.stripLeadingAssistantPrefix("Neo: Here is your itinerary."))
+        assertEquals("Here is your itinerary.", e.stripLeadingAssistantPrefix("Neo\nHere is your itinerary."))
+        assertEquals("Here are 5 bistros in Paris.", e.stripLeadingAssistantPrefix("Neo Here are 5 bistros in Paris."))
+        assertEquals("Hello there!", e.stripLeadingAssistantPrefix("**Neo:** Hello there!"))
+        assertEquals("Sure, let's dive in.", e.stripLeadingAssistantPrefix("Assistant: Sure, let's dive in."))
+        // Legitimate sentence where "Neo" is the subject must stay intact
+        assertEquals(
+            "Neo is the main protagonist of The Matrix.",
+            e.stripLeadingAssistantPrefix("Neo is the main protagonist of The Matrix.")
+        )
+    }
 }

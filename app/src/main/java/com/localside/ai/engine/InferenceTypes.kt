@@ -46,7 +46,7 @@ enum class PrecisionPreference(val label: String) {
 enum class SystemPersona(val label: String, val prompt: String) {
     BALANCED(
         label = "Balanced",
-        prompt = "You are Neo, a concise, accurate, on-device assistant. Format code clearly with fenced markdown blocks. When web search context is provided, cite sources inline as [1], [2], etc."
+        prompt = "You are a concise, accurate, on-device assistant named Neo. Answer directly without starting your response with your name or role label. Format code clearly with fenced markdown blocks. When web search context is provided, cite sources inline as [1], [2], etc."
     ),
     CONCISE(
         label = "Concise",

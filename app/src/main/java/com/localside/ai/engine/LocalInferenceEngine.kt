@@ -1055,7 +1055,7 @@ class LocalInferenceEngine(
         private const val TAG = "LocalInferenceEngine"
         private const val TENSOR_DISPATCH_LIB = "libLiteRtDispatch_GoogleTensor.so"
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are Neo, a concise, accurate, on-device assistant. " +
+            "You are a concise, accurate, on-device assistant named Neo. Answer directly without starting your response with your name or role label. " +
                 "Format code clearly with fenced markdown blocks. When web search context is provided, cite sources using [1], [2], etc."
 
         private val CLOSED_THOUGHT_PATTERNS = listOf(
@@ -1075,6 +1075,26 @@ class LocalInferenceEngine(
         )
 
         private val STRAY_CLOSE_MARKERS = listOf("<channel|>", "</think>", "</thought>", "<|/thought|>")
+
+        private val LEADING_ROLE_PREFIX_PATTERNS = listOf(
+            Regex("""^\s*(?:\*\*|__)?(?:Neo|Assistant|Model)(?:\*\*|__)?\s*[:\-–—]\s*(?:\*\*|__)?\s*""", RegexOption.IGNORE_CASE),
+            Regex("""^\s*(?:\*\*|__)?(?:Neo|Assistant|Model)(?:\*\*|__)?\s*\n+\s*""", RegexOption.IGNORE_CASE),
+            Regex("""^\s*Neo\s+(?=(?:Here|Sure|Certainly|Of\s+course|Yes|No|To\s+|The\s+|In\s+|For\s+|Below|Based|According|I\s+|I'|You\s+|Let|First|1\.|•|-\s))""")
+        )
+
+        internal fun stripLeadingAssistantPrefix(raw: String): String {
+            var cleaned = raw.trimStart('\n')
+            // Wait until enough characters have arrived to avoid trimming partial streaming tokens like "Ne"
+            if (cleaned.length < 5) return cleaned
+            for (pattern in LEADING_ROLE_PREFIX_PATTERNS) {
+                val m = pattern.find(cleaned)
+                if (m != null) {
+                    cleaned = cleaned.substring(m.range.last + 1)
+                    break
+                }
+            }
+            return cleaned
+        }
 
         internal fun extractThoughtChannelDelta(channels: Map<String, String>): String {
             if (channels.isEmpty()) return ""
@@ -1136,7 +1156,7 @@ class LocalInferenceEngine(
                 }
             }
 
-            return thoughts.joinToString("\n\n").trim() to remaining.trimStart('\n')
+            return thoughts.joinToString("\n\n").trim() to stripLeadingAssistantPrefix(remaining)
         }
 
         internal fun composeDisplayContent(thought: String, answer: String): String {

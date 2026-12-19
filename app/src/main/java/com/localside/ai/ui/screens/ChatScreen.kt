@@ -48,9 +48,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +87,7 @@ import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
 import com.localside.ai.ui.viewmodel.AppTab
 import com.localside.ai.ui.viewmodel.LocalSideViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +108,25 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
     var showModelPicker by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    // Track whether the user wants auto-follow to stay pinned to the bottom anchor during streaming.
+    // Scrolling up pauses auto-follow immediately; scrolling back to the bottom (or sending a new
+    // message) re-enables it so the viewport NEVER fights the user or jumps back up to the top of
+    // a tall streaming bubble.
+    var autoFollowBottom by remember { mutableStateOf(true) }
+    val isNearBottom by remember {
+        derivedStateOf { !listState.canScrollForward }
+    }
+
+    LaunchedEffect(listState.isScrollInProgress, isNearBottom) {
+        if (listState.isScrollInProgress) {
+            autoFollowBottom = isNearBottom
+        } else if (isNearBottom) {
+            autoFollowBottom = true
+        }
+    }
 
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setChatAttachment(path) },
@@ -114,10 +135,19 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
-    LaunchedEffect(chatState.messages.size, chatState.streamingReply.length, isImeVisible) {
-        val totalItems = chatState.messages.size + if (chatState.isGenerating) 1 else 0
-        if (totalItems > 0) {
-            listState.animateScrollToItem(totalItems - 1)
+    // Scroll cleanly to the bottom anchor when new messages arrive or IME opens
+    LaunchedEffect(chatState.messages.size, isImeVisible) {
+        val anchorIndex = chatState.messages.size + if (chatState.isGenerating) 1 else 0
+        if (anchorIndex > 0 && autoFollowBottom) {
+            listState.scrollToItem(anchorIndex)
+        }
+    }
+
+    // Smoothly keep the bottom of the growing streaming bubble visible without jumping up to its top
+    LaunchedEffect(chatState.streamingReply.length, chatState.isGenerating) {
+        if (chatState.isGenerating && autoFollowBottom && !listState.isScrollInProgress) {
+            val anchorIndex = chatState.messages.size + 1
+            listState.scrollToItem(anchorIndex)
         }
     }
 
@@ -210,7 +240,10 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                 NeonHomeEmptyState(
                     modelName = selectedModel?.spec?.name ?: "Local Model",
                     supportsVision = selectedModel?.spec?.supportsVision == true,
-                    onPickPrompt = { prompt -> viewModel.sendChatMessage(prompt) }
+                    onPickPrompt = { prompt ->
+                        autoFollowBottom = true
+                        viewModel.sendChatMessage(prompt)
+                    }
                 )
             } else {
                 LazyColumn(
@@ -235,6 +268,33 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             )
                         }
                     }
+
+                    // Bottom anchor item: scrolling here keeps the true bottom of tall streaming
+                    // bubbles pinned to the bottom of the viewport instead of jumping to item top.
+                    item(key = "chat_bottom_anchor") {
+                        Spacer(modifier = Modifier.height(1.dp))
+                    }
+                }
+
+                // Subtle jump-to-bottom button when user scrolled up during a long reply
+                if (!isNearBottom && (chatState.isGenerating || chatState.messages.isNotEmpty())) {
+                    CompactIconButton(
+                        icon = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Scroll to bottom",
+                        active = true,
+                        onClick = {
+                            autoFollowBottom = true
+                            coroutineScope.launch {
+                                val anchorIndex = chatState.messages.size + if (chatState.isGenerating) 1 else 0
+                                listState.animateScrollToItem(anchorIndex)
+                            }
+                        },
+                        size = 34.dp,
+                        iconSize = 18.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 10.dp)
+                    )
                 }
             }
         }
@@ -447,6 +507,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                                     chatState.attachedDocument != null
                                 ) {
                                     input = ""
+                                    autoFollowBottom = true
                                     viewModel.sendChatMessage(toSend)
                                 }
                             },

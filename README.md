@@ -4,8 +4,9 @@
 
 ---
 
-## Core Capabilities (`v1.3.0`)
+## Core Capabilities (`v1.3.1`)
 
+- **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
 - **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet, and 1-tap copy.
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales Neo Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
 - **Neo Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
@@ -21,6 +22,11 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.1` (`versionCode 21` — 2026-12-19) — Bug Fixes & Play Store Launch Prep
+- **Fixed Leading `"Neo"` Reply Prefix**: Refined system persona wording (`InferenceTypes`, `LocalInferenceEngine`) and added `stripLeadingAssistantPrefix` so small models no longer prepend `"Neo"` or `"Neo:"` to every reply while keeping legitimate sentences intact.
+- **Fixed Streaming Scroll Fighting**: Anchored Chat `LazyColumn` auto-scroll to a bottom spacer item instead of jumping to the top of tall streaming bubbles, paused auto-follow immediately when the user scrolls manually, and added a 1-tap jump-to-bottom button (`↓`).
+- **Google Play Store Launch Packet**: Added `PRIVACY_POLICY.md`, `PLAY_STORE_LISTING.md`, R8/ProGuard rules for PDFBox/Gson/Play Review, `keystore.properties` release signing configuration, and pixel-exact `512×512` icon & `1024×500` feature graphic in `play_store_assets/`.
 
 ### `v1.3.0` (`versionCode 20` — 2026-12-19) — Final Release Rebrand: **Neo**
 - **Official App Name: Neo**: Rebranded the entire app identity to **Neo** across the Android launcher (`strings.xml`), Share & Process-Text menus (`Ask Neo`), animated Neon Home wordmark, 4-screen Welcome Tour, system assistant identity (`You are Neo...`), **Neo Search**, **Neo Device Tools** (MCP), **Neo Companion**, background download notifications, Settings Walkthrough, and Play Store Feedback & Reviews sheet (preserving `applicationId = "com.localside.ai"` for seamless upgrades).
@@ -106,7 +112,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (37 tests across Core, FTC-Search, Adaptive Context, Audio, Document RAG & Feedback)
+# Run JVM unit tests (38 tests across Core, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK
