@@ -41,7 +41,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -51,6 +50,7 @@ import com.localside.ai.engine.LocalInferenceEngine
 import com.localside.ai.ui.theme.CodeBgDark
 import com.localside.ai.ui.theme.CodeHeaderDark
 import com.localside.ai.ui.theme.CodeTextLight
+import com.localside.ai.ui.theme.GoogleSansCodeFamily
 import kotlinx.coroutines.delay
 
 sealed interface ContentSegment {
@@ -262,7 +262,7 @@ object MarkdownSegmentParser {
                 sanitized[i] == '`' -> {
                     val end = sanitized.indexOf('`', i + 1)
                     val style = SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = GoogleSansCodeFamily,
                         background = Color(0x2664748B)
                     )
                     if (end > i + 1) {
@@ -507,7 +507,7 @@ private fun CodeBlockCard(language: String, code: String) {
                 Text(
                     text = language.lowercase(),
                     color = Color(0xFF94A3B8),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GoogleSansCodeFamily)
                 )
                 IconButton(
                     onClick = {
@@ -528,7 +528,7 @@ private fun CodeBlockCard(language: String, code: String) {
                 text = code,
                 color = CodeTextLight,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = GoogleSansCodeFamily,
                     lineHeight = 18.sp
                 ),
                 modifier = Modifier

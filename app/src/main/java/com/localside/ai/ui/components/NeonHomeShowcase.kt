@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.localside.ai.ui.theme.GoogleSansFlexFamily
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -209,6 +210,7 @@ fun NeonHomeEmptyState(
             text = "FTC-AI",
             style = TextStyle(
                 brush = brandBrush,
+                fontFamily = GoogleSansFlexFamily,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 2.6.sp

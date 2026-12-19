@@ -2,11 +2,13 @@
 
 FTC-AI is an offline-first native Android app built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with non-Pixel Play Store phones** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
 
-## Highlights (`v1.1.0`)
+## Highlights (`v1.1.3`)
 
-- **Animated Neon Home Screen**: Theme-aware animated neon neural orb, shimmering FTC-AI wordmark, pulsing live status indicator, and flowing neon-bordered starter query cards crafted for both Pure-White Light Mode and Antigravity Dark Mode.
+- **Antigravity Typography (Bundled Offline)**: Uses Google Antigravity's official **Google Sans Flex** variable font across all UI & chat prose and **Google Sans Code** (regular & italic) for inline code, fenced code blocks, and MCP tool names (bundled locally under SIL OFL 1.1).
+- **Animated Neon Home Screen & Matching Launcher Icon**: Theme-aware animated neon neural orb, shimmering FTC-AI wordmark, pulsing live status indicator, flowing neon-bordered starter query cards, and matching Neon Neural Orb adaptive launcher icon crafted for both Pure-White Light Mode and Antigravity Dark Mode.
 - **Offline Chat (`Chat`)**:
   - Persistent SQLite conversation history, live hardware & token counter badge, and one-tap model switching.
+  - **Clean Live Streaming Output**: Strips raw markdown markers (`**`, `#`, `##`, `###`, `---`) in real time while streaming so responses read as clean formatted prose with bold/italic emphasis, crisp bullets, normal punctuation, and syntax-ready code blocks.
   - **Collapsible Thinking Accordion**: Separates Gemma 4 / Qwen reasoning (`<|channel>thought...<channel|>`, `<think>...</think>`) into a collapsible card with an arrow toggle above the final output; Copy grabs only the clean final answer.
   - **Automatic Sliding-Window Context Rollover**: Monitors KV-cache usage via `Conversation.getTokenCount()` and automatically rolls over into a fresh conversation seeded with compact recent memory (stripped of old thinking traces) whenever the context window fills up.
 - **Native MCP (Model Context Protocol) Support**:
@@ -28,7 +30,7 @@ FTC-AI is an offline-first native Android app built with **Kotlin**, **Jetpack C
   - Built-in Apache-2.0 `litert-community` catalog (Gemma 4 E2B Tensor G6/Universal, Gemma 4 E4B, Qwen 3 0.6B, Qwen 2.5 Coder 1.5B/3B, Qwen 2.5 1.5B).
   - **Hugging Face Repo `.litertlm` Scanner** (paste any `owner/repo` or HF URL to discover & download compatible `.litertlm` files) + local file import.
 - **AI Efficacy Tuning (`Settings`)**: Thinking mode & token budget, system personas + custom instruction, sampling presets & Temperature/Top-K/Top-P sliders, Repetition Guard, Context Window, Max Output, Speculative Decoding, Activation Precision, and Web Search depth.
-- **Minimalist Design**: Pure-white light theme (`#FFFFFF`), Antigravity-style obsidian dark theme (`#0A0C10`), compact icon-first controls, and a minimalist brain-inside-phone adaptive launcher icon.
+- **Minimalist Design**: Pure-white light theme (`#FFFFFF`), Antigravity-style obsidian dark theme (`#0A0C10`), and compact icon-first controls.
 
 ## Hardware Acceleration Matrix
 

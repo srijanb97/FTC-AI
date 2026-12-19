@@ -42,13 +42,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.localside.ai.mcp.McpPresets
 import com.localside.ai.mcp.McpServerConfig
+import com.localside.ai.ui.theme.GoogleSansCodeFamily
 
 @Composable
 fun McpServerRowCard(
@@ -172,7 +172,7 @@ fun McpServerRowCard(
                             Column(modifier = Modifier.padding(vertical = 2.dp)) {
                                 Text(
                                     text = tool.name,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GoogleSansCodeFamily),
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Medium
                                 )
