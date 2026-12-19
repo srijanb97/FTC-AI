@@ -42,6 +42,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -59,10 +60,38 @@ sealed interface ContentSegment {
 }
 
 object MarkdownSegmentParser {
+    private val HEADING_LINE_REGEX = Regex("""^\s*(?:#{1,6}\s+|#{2,6}\s*)(.*?)\s*#*\s*$""")
+    private val BARE_HASH_PREFIX_REGEX = Regex("""^\s*#{1,6}\s*$""")
+    private val HORIZONTAL_RULE_REGEX = Regex("""^\s*([-*_])\s*\1\s*\1[\s\-*_]*$""")
+    private val BULLET_LINE_REGEX = Regex("""^(\s*)[*+-]\s+(.*)$""")
+    private val BLOCKQUOTE_PREFIX_REGEX = Regex("""^\s*>\s?""")
+    private val MULTI_HASH_REGEX = Regex("""#{2,}\s*""")
+
     fun stripThinking(raw: String): String {
         val (_, answer) = LocalInferenceEngine.splitThoughtAndAnswer("", raw)
-        return answer.trim()
+        return toCleanPlainText(answer).trim()
     }
+
+    /**
+     * Converts raw markdown prose (outside fenced code blocks) into clean readable plain text
+     * with zero raw `**`, `__`, or `#` heading markers — safe both during live streaming and on copy.
+     */
+    fun toCleanPlainText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val segments = parse(raw)
+        return buildString {
+            segments.forEachIndexed { idx, seg ->
+                if (idx > 0) append("\n\n")
+                when (seg) {
+                    is ContentSegment.Thought -> Unit
+                    is ContentSegment.CodeBlock -> append(seg.code)
+                    is ContentSegment.Prose -> append(formatCleanProse(seg.text).text)
+                }
+            }
+        }.trim()
+    }
+
+    fun cleanProsePlain(rawProse: String): String = formatCleanProse(rawProse).text
 
     fun parse(raw: String): List<ContentSegment> {
         if (raw.isEmpty()) return emptyList()
@@ -124,6 +153,166 @@ object MarkdownSegmentParser {
         }
         return segments
     }
+
+    /**
+     * Renders prose into an [AnnotatedString] with clean typography and zero raw markdown symbols
+     * (`**`, `***`, `__`, `#`, `##`, `###`, stray `*` wrappers, or `---` rules), even mid-stream.
+     */
+    internal fun formatCleanProse(input: String): AnnotatedString = buildAnnotatedString {
+        val rawLines = input.lines()
+        var firstEmitted = true
+
+        for (rawLine in rawLines) {
+            // Skip bare streaming '#' prefix or markdown horizontal rules (--- / ***)
+            if (BARE_HASH_PREFIX_REGEX.matches(rawLine) || HORIZONTAL_RULE_REGEX.matches(rawLine)) {
+                continue
+            }
+
+            if (!firstEmitted) {
+                append('\n')
+            }
+            firstEmitted = false
+
+            val dequoted = BLOCKQUOTE_PREFIX_REGEX.replace(rawLine, "")
+            val headingMatch = HEADING_LINE_REGEX.matchEntire(dequoted)
+            if (headingMatch != null) {
+                val headingBody = headingMatch.groupValues[1].trim()
+                if (headingBody.isNotEmpty()) {
+                    val hashCount = dequoted.trimStart().takeWhile { it == '#' }.length
+                    val headingSize = if (hashCount <= 2) 16.sp else 15.sp
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = headingSize)) {
+                        appendCleanInline(headingBody, defaultBold = true)
+                    }
+                }
+                continue
+            }
+
+            val bulletMatch = BULLET_LINE_REGEX.matchEntire(dequoted)
+            if (bulletMatch != null) {
+                val indent = bulletMatch.groupValues[1]
+                val itemBody = bulletMatch.groupValues[2]
+                append(indent)
+                append("• ")
+                appendCleanInline(itemBody, defaultBold = false)
+                continue
+            }
+
+            appendCleanInline(dequoted, defaultBold = false)
+        }
+    }
+
+    private fun AnnotatedString.Builder.appendCleanInline(line: String, defaultBold: Boolean) {
+        // Strip accidental multi-hash markdown markers (e.g. "### ") while keeping "#1" or "C#"
+        val sanitized = MULTI_HASH_REGEX.replace(line, "")
+        var i = 0
+        val len = sanitized.length
+
+        while (i < len) {
+            when {
+                // Bold + Italic (***text***) or streaming unclosed ***text
+                sanitized.startsWith("***", i) -> {
+                    val end = sanitized.indexOf("***", i + 3)
+                    val style = SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)
+                    if (end > i + 3) {
+                        withStyle(style) { appendCleanInline(sanitized.substring(i + 3, end), defaultBold = true) }
+                        i = end + 3
+                    } else {
+                        val rest = sanitized.substring(i + 3).trimEnd('*')
+                        if (rest.isNotEmpty()) {
+                            withStyle(style) { appendCleanInline(rest, defaultBold = true) }
+                        }
+                        i = len
+                    }
+                }
+
+                // Bold (**text**) or streaming unclosed **text
+                sanitized.startsWith("**", i) -> {
+                    val end = sanitized.indexOf("**", i + 2)
+                    val style = SpanStyle(fontWeight = FontWeight.SemiBold)
+                    if (end > i + 2) {
+                        withStyle(style) { appendCleanInline(sanitized.substring(i + 2, end), defaultBold = true) }
+                        i = end + 2
+                    } else {
+                        // Streaming mid-bold or stray **: strip the ** and style the inner text cleanly
+                        val rest = sanitized.substring(i + 2).trimEnd('*')
+                        if (rest.isNotEmpty()) {
+                            withStyle(style) { appendCleanInline(rest, defaultBold = true) }
+                        }
+                        i = len
+                    }
+                }
+
+                // Underscore bold (__text__) or streaming unclosed __text
+                sanitized.startsWith("__", i) -> {
+                    val end = sanitized.indexOf("__", i + 2)
+                    val style = SpanStyle(fontWeight = FontWeight.SemiBold)
+                    if (end > i + 2) {
+                        withStyle(style) { appendCleanInline(sanitized.substring(i + 2, end), defaultBold = true) }
+                        i = end + 2
+                    } else {
+                        val rest = sanitized.substring(i + 2).trimEnd('_')
+                        if (rest.isNotEmpty()) {
+                            withStyle(style) { appendCleanInline(rest, defaultBold = true) }
+                        }
+                        i = len
+                    }
+                }
+
+                // Inline code (`code`) or streaming unclosed `code
+                sanitized[i] == '`' -> {
+                    val end = sanitized.indexOf('`', i + 1)
+                    val style = SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = Color(0x2664748B)
+                    )
+                    if (end > i + 1) {
+                        withStyle(style) { append(sanitized.substring(i + 1, end)) }
+                        i = end + 1
+                    } else {
+                        val rest = sanitized.substring(i + 1)
+                        if (rest.isNotEmpty()) {
+                            withStyle(style) { append(rest) }
+                        }
+                        i = len
+                    }
+                }
+
+                // Single '*' emphasis (*italic*) or stray trailing '*' while streaming "**",
+                // while preserving multiplication like "3 * 4" (surrounded by spaces/digits)
+                sanitized[i] == '*' -> {
+                    val prevIsSpaceOrStart = (i == 0) || sanitized[i - 1].isWhitespace() || sanitized[i - 1] in "([{"
+                    val nextIsNonSpace = (i + 1 < len) && !sanitized[i + 1].isWhitespace() && sanitized[i + 1] != '*'
+                    if (i == len - 1) {
+                        // Stray trailing '*' at end of streaming chunk: drop cleanly
+                        i++
+                    } else if (prevIsSpaceOrStart && nextIsNonSpace) {
+                        val end = sanitized.indexOf('*', i + 1)
+                        if (end > i + 1 && !sanitized[end - 1].isWhitespace()) {
+                            val style = if (defaultBold) {
+                                SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)
+                            } else {
+                                SpanStyle(fontStyle = FontStyle.Italic)
+                            }
+                            withStyle(style) { append(sanitized.substring(i + 1, end)) }
+                            i = end + 1
+                        } else {
+                            // Unclosed streaming *italic — drop the leading '*'
+                            i++
+                        }
+                    } else {
+                        // Keep legitimate math / literal asterisk like "3 * 4"
+                        append('*')
+                        i++
+                    }
+                }
+
+                else -> {
+                    append(sanitized[i])
+                    i++
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -163,11 +352,16 @@ fun MarkdownCodeText(
                     outputSegments.forEach { segment ->
                         when (segment) {
                             is ContentSegment.Prose -> {
-                                Text(
-                                    text = formatInlineMarkdown(segment.text),
-                                    color = textColor,
-                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
-                                )
+                                val styled = remember(segment.text) {
+                                    MarkdownSegmentParser.formatCleanProse(segment.text)
+                                }
+                                if (styled.text.isNotBlank()) {
+                                    Text(
+                                        text = styled,
+                                        color = textColor,
+                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
+                                    )
+                                }
                             }
                             is ContentSegment.CodeBlock -> {
                                 CodeBlockCard(
@@ -190,8 +384,9 @@ private fun CollapsibleThoughtBlock(
     isStillThinking: Boolean
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val wordCount = remember(thought) {
-        thought.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    val cleanedThought = remember(thought) { MarkdownSegmentParser.cleanProsePlain(thought) }
+    val wordCount = remember(cleanedThought) {
+        cleanedThought.trim().split(Regex("\\s+")).count { it.isNotBlank() }
     }
 
     Surface(
@@ -270,7 +465,7 @@ private fun CollapsibleThoughtBlock(
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
                     Text(
-                        text = thought,
+                        text = cleanedThought,
                         style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
@@ -341,47 +536,6 @@ private fun CodeBlockCard(language: String, code: String) {
                     .horizontalScroll(rememberScrollState())
                     .padding(12.dp)
             )
-        }
-    }
-}
-
-private fun formatInlineMarkdown(input: String): AnnotatedString = buildAnnotatedString {
-    var i = 0
-    while (i < input.length) {
-        when {
-            input.startsWith("**", i) -> {
-                val end = input.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        append(input.substring(i + 2, end))
-                    }
-                    i = end + 2
-                } else {
-                    append(input[i])
-                    i++
-                }
-            }
-            input[i] == '`' -> {
-                val end = input.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = Color(0x2664748B)
-                        )
-                    ) {
-                        append(input.substring(i + 1, end))
-                    }
-                    i = end + 1
-                } else {
-                    append(input[i])
-                    i++
-                }
-            }
-            else -> {
-                append(input[i])
-                i++
-            }
         }
     }
 }

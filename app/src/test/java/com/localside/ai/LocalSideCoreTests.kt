@@ -345,4 +345,26 @@ class LocalSideCoreTests {
             0.0001
         )
     }
+
+    @Test
+    fun stripsUnwantedMarkdownSymbolsWhileStreamingAndPreservesNormalPunctuation() {
+        val raw = """
+            ### Breaking News Today
+            **Global Markets:** Stocks rose *sharply* across Asia.
+            * Item #1: C# and Kotlin updates are out.
+            ---
+            **Streaming bold without closing yet
+            ##
+        """.trimIndent()
+
+        val cleaned = MarkdownSegmentParser.cleanProsePlain(raw)
+        assertFalse("Should not contain raw **", cleaned.contains("**"))
+        assertFalse("Should not contain raw ###", cleaned.contains("###"))
+        assertFalse("Should not contain raw ##", cleaned.contains("##"))
+        assertFalse("Should not contain horizontal rule ---", cleaned.contains("---"))
+        assertTrue(cleaned.contains("Breaking News Today"))
+        assertTrue(cleaned.contains("Global Markets: Stocks rose sharply across Asia."))
+        assertTrue(cleaned.contains("• Item #1: C# and Kotlin updates are out."))
+        assertTrue(cleaned.contains("Streaming bold without closing yet"))
+    }
 }
