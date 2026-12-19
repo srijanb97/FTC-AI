@@ -100,6 +100,7 @@ class LocalInferenceEngine(
     private var currentMaxSafeContextTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT
     private var currentIsDynamicContextModel: Boolean = false
     private var currentContextReason: String = "Adaptive"
+    private var imagesSentInConversation: Int = 0
 
     @Volatile
     private var generating: Boolean = false
@@ -388,7 +389,7 @@ class LocalInferenceEngine(
                                 visionBackend = modality.visionBackend,
                                 audioBackend = modality.audioBackend,
                                 maxNumTokens = maxTokens,
-                                maxNumImages = if (modality.visionActive) 4 else null,
+                                maxNumImages = if (modality.visionActive) MAX_IMAGES_PER_CONVERSATION else null,
                                 cacheDir = appContext.cacheDir.absolutePath,
                                 activationDataType = actType,
                                 speculativeDecodingConfig = specConfig
@@ -422,6 +423,7 @@ class LocalInferenceEngine(
 
                             engine = created
                             conversation = conv
+                            imagesSentInConversation = 0
                             currentModelId = modelId
                             currentModelPath = modelPath
                             currentModelName = modelName
@@ -626,6 +628,12 @@ class LocalInferenceEngine(
         }
     }
 
+    suspend fun getImagesSentInConversation(): Int = withContext(dispatcher) {
+        mutex.withLock {
+            imagesSentInConversation
+        }
+    }
+
     suspend fun recordTighterContextLimit(observedFullAtTokens: Int) = withContext(dispatcher) {
         mutex.withLock {
             if (observedFullAtTokens in 512..learnedContextLimit) {
@@ -778,6 +786,9 @@ class LocalInferenceEngine(
                             validImages.forEach { path -> add(Content.ImageFile(path)) }
                             validAudio.forEach { path -> add(Content.AudioFile(path)) }
                             add(Content.Text(prompt.ifBlank { defaultMultimodalPrompt }))
+                        }
+                        if (validImages.isNotEmpty()) {
+                            imagesSentInConversation += validImages.size
                         }
                         activeConversation.sendMessageStream(
                             contents = Contents.of(parts),
@@ -986,6 +997,7 @@ class LocalInferenceEngine(
             tools = tools
         )
         conversation = freshConv
+        imagesSentInConversation = 0
         currentBaseSystemPrompt = baseSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
         currentSampling = sampling
         currentRequestedToolSignature = toolSignature
@@ -1015,6 +1027,7 @@ class LocalInferenceEngine(
             runCatching { conv.close() }
         }
         conversation = null
+        imagesSentInConversation = 0
         engine?.let { eng ->
             runCatching { eng.close() }
         }
@@ -1054,6 +1067,7 @@ class LocalInferenceEngine(
     companion object {
         private const val TAG = "LocalInferenceEngine"
         private const val TENSOR_DISPATCH_LIB = "libLiteRtDispatch_GoogleTensor.so"
+        const val MAX_IMAGES_PER_CONVERSATION = 4
         const val DEFAULT_SYSTEM_PROMPT =
             "You are a concise, accurate, on-device assistant named Neo. Answer directly without starting your response with your name or role label. " +
                 "Format code clearly with fenced markdown blocks."

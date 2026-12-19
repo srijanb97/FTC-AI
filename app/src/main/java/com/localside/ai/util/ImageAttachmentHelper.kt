@@ -14,7 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object ImageAttachmentHelper {
-    private const val TARGET_MAX_EDGE = 1024
+    private const val TARGET_MAX_EDGE = 1280
 
     fun createCameraCaptureFileAndUri(context: Context): Pair<File, Uri> {
         val dir = File(context.cacheDir, "camera").apply { mkdirs() }
@@ -48,7 +48,7 @@ object ImageAttachmentHelper {
                     val outDir = File(context.filesDir, "attachments").apply { mkdirs() }
                     val destFile = File(outDir, "attach_${UUID.randomUUID().toString().take(8)}.jpg")
                     FileOutputStream(destFile).use { out ->
-                        outputBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                        outputBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
                         out.flush()
                     }
                     destFile.absolutePath

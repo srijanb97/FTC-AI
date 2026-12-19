@@ -35,7 +35,6 @@ import com.localside.ai.util.AttachedDocument
 import com.localside.ai.util.AudioAttachmentHelper
 import com.localside.ai.util.DocumentAttachmentHelper
 import com.localside.ai.util.FeedbackHelper
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -746,7 +745,14 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 val updatedMessages = withContext(Dispatchers.IO) { database.listMessages(sessionId) }
                 val updatedSessions = withContext(Dispatchers.IO) { database.listSessions() }
                 val priorMessages = updatedMessages.dropLast(1)
-                val priorHistory = priorMessages.map { it.isUser to it.content }
+                val priorHistory = priorMessages.map { msg ->
+                    val contentWithMediaHint = if (msg.isUser && !msg.imagePath.isNullOrBlank()) {
+                        "[Attached image] ${msg.content}"
+                    } else {
+                        msg.content
+                    }
+                    msg.isUser to contentWithMediaHint
+                }
                 val priorUserTexts = priorMessages.filter { it.isUser }.map { it.content }
 
                 // Keep attachedDocument attached across follow-up turns until user taps X!
@@ -808,8 +814,38 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     "" to emptyList()
                 }
 
+                // Multimodal photo recall: ALWAYS re-attach a recent image on vision follow-ups
+                // (even when the session is warm!) because small on-device VLMs like Gemma 4 use
+                // short local sliding-window attention and lose visual grounding after prior turns,
+                // compaction, or context expansion.
+                val recalledImagePath: String? = if (
+                    imagePath == null &&
+                    attachedDoc?.isScannedPdf != true &&
+                    model.spec.supportsVision
+                ) {
+                    MemoryHelper.findRecentImageForRecall(
+                        priorMessages = priorMessages.map { it.isUser to it.imagePath },
+                        prompt = prompt,
+                        webSearchEnabled = useWebSearch
+                    )
+                } else {
+                    null
+                }
+                val isImageRetry = recalledImagePath != null && MemoryHelper.isRetryOrCorrectionPrompt(prompt)
+                if (recalledImagePath != null && _chatState.value.searchStatus == null) {
+                    _chatState.update { it.copy(searchStatus = "Re-examining recent image...") }
+                }
+
+                val images = buildList {
+                    imagePath?.let { add(it) }
+                    recalledImagePath?.let { add(it) }
+                    if (attachedDoc?.isScannedPdf == true) {
+                        addAll(attachedDoc.renderedPageImagePaths)
+                    }
+                }
+                val audios = listOfNotNull(audioPath)
+
                 val sessionTag = "chat_$sessionId"
-                val wasSessionWarmBeforeLoad = engine.isSessionWarm(sessionTag, model.localPath)
                 val systemPromptWithMemory = resolvedSystemPromptWithMemory(currentSettings)
                 val genTuning = currentSettings.toGenerationTuning()
 
@@ -819,9 +855,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     hasDocument = attachedDoc != null,
                     documentTotalChars = attachedDoc?.totalChars ?: 0,
                     hasWebSearch = foundSources.isNotEmpty(),
-                    imageCount = (if (imagePath != null) 1 else 0) +
-                        (if (attachedDoc?.isScannedPdf == true) attachedDoc.renderedPageImagePaths.size else 0),
-                    audioCount = if (audioPath != null) 1 else 0,
+                    imageCount = images.size,
+                    audioCount = audios.size,
                     thinkingEnabled = genTuning.thinkingEnabled,
                     thinkingBudget = genTuning.thinkingBudget,
                     mcpToolCount = mcpToolProviders.size
@@ -857,44 +892,40 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
-                // Multimodal photo recall: if conversation was freshly hydrated (e.g. after app restart,
-                // tab switch, or compaction) and user refers back to a recent photo ("translate it again"),
-                // seamlessly re-attach the most recent image from this chat!
-                val recalledImagePath: String? = if (
-                    imagePath == null &&
-                    !wasSessionWarmBeforeLoad &&
-                    model.spec.supportsVision &&
-                    MemoryHelper.isLikelyImageFollowUp(prompt)
+                // Prevent LiteRT-LM maxNumImages overflow across multi-turn vision follow-ups,
+                // and refresh KV cache on image retries so stale Turn-1 failed replies don't anchor
+                // the model away from freshly re-reading the image pixels.
+                val imagesInConv = engine.getImagesSentInConversation()
+                if (images.isNotEmpty() &&
+                    (imagesInConv + images.size > LocalInferenceEngine.MAX_IMAGES_PER_CONVERSATION ||
+                        (isImageRetry && imagesInConv > 0))
                 ) {
-                    priorMessages
-                        .takeLast(6)
-                        .asReversed()
-                        .firstOrNull { !it.imagePath.isNullOrBlank() && File(it.imagePath).exists() }
-                        ?.imagePath
-                } else {
-                    null
+                    engine.compactConversation(
+                        recentTurns = priorHistory,
+                        baseSystemPrompt = systemPromptWithMemory,
+                        sampling = currentChatSampling(),
+                        tools = mcpToolProviders,
+                        toolSignature = mcpToolSig,
+                        sessionTag = sessionTag
+                    )
                 }
-
-                val images = buildList {
-                    imagePath?.let { add(it) }
-                    recalledImagePath?.let { add(it) }
-                    if (attachedDoc?.isScannedPdf == true) {
-                        addAll(attachedDoc.renderedPageImagePaths)
-                    }
-                }
-                val audios = listOfNotNull(audioPath)
 
                 // Scale document & web grounding budgets to the active (adaptive) context window
+                val effectiveBasePrompt = if (recalledImagePath != null) {
+                    MemoryHelper.buildImageFollowUpPrompt(prompt, isRetryOrCorrection = isImageRetry)
+                } else {
+                    prompt
+                }
                 fun buildTurnPromptForContext(limitTokens: Int): String {
                     val budgets = AdaptiveContextPlanner.groundingBudgetsFor(limitTokens)
                     val withDoc = if (attachedDoc != null) {
                         DocumentAttachmentHelper.buildDocumentGroundedPrompt(
-                            userQuery = prompt,
+                            userQuery = effectiveBasePrompt,
                             doc = attachedDoc,
                             maxTotalChars = budgets.maxDocumentChars
                         )
                     } else {
-                        prompt
+                        effectiveBasePrompt
                     }
                     return if (foundSources.isNotEmpty()) {
                         WebSearchClient.buildGroundedPrompt(

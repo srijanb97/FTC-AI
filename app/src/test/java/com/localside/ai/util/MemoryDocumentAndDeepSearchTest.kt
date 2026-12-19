@@ -34,6 +34,74 @@ class MemoryDocumentAndDeepSearchTest {
     }
 
     @Test
+    fun memoryHelper_recallsRecentImageAcrossFollowUpsRetriesAndRespectsTopicSwitch() {
+        val historyWithRecentPhoto = listOf(
+            true to "/data/attachments/poem.jpg",
+            false to null
+        )
+
+        // Immediate follow-up right after an image recalls the photo even for short phrases
+        assertEquals(
+            "/data/attachments/poem.jpg",
+            MemoryHelper.findRecentImageForRecall(
+                priorMessages = historyWithRecentPhoto,
+                prompt = "in English please",
+                fileExists = { true }
+            )
+        )
+        assertEquals(
+            "/data/attachments/poem.jpg",
+            MemoryHelper.findRecentImageForRecall(
+                priorMessages = historyWithRecentPhoto,
+                prompt = "not proper, try again",
+                fileExists = { true }
+            )
+        )
+        assertTrue(MemoryHelper.isRetryOrCorrectionPrompt("not proper, try again"))
+        assertTrue(MemoryHelper.isRetryOrCorrectionPrompt("translate it again"))
+        assertFalse(MemoryHelper.isRetryOrCorrectionPrompt("who painted this?"))
+
+        // Multi-turn follow-up (2 turns later) still recalls the photo for vision follow-ups
+        val twoTurnsLater = listOf(
+            true to "/data/attachments/poem.jpg",
+            false to null,
+            true to null,
+            false to null
+        )
+        assertEquals(
+            "/data/attachments/poem.jpg",
+            MemoryHelper.findRecentImageForRecall(
+                priorMessages = twoTurnsLater,
+                prompt = "give me the full English translation line by line",
+                fileExists = { true }
+            )
+        )
+
+        // Explicit topic pivot or missing file does not recall the photo
+        assertEquals(
+            null,
+            MemoryHelper.findRecentImageForRecall(
+                priorMessages = historyWithRecentPhoto,
+                prompt = "New topic: what is the capital of France?",
+                fileExists = { true }
+            )
+        )
+        assertEquals(
+            null,
+            MemoryHelper.findRecentImageForRecall(
+                priorMessages = historyWithRecentPhoto,
+                prompt = "translate again",
+                fileExists = { false }
+            )
+        )
+
+        // Grounding prompt explicitly directs the model to inspect the freshly attached image
+        val retryGrounded = MemoryHelper.buildImageFollowUpPrompt("try again", isRetryOrCorrection = true)
+        assertTrue(retryGrounded.contains("Re-examine the attached image"))
+        assertTrue(retryGrounded.contains("try again"))
+    }
+
+    @Test
     fun documentHelper_retrievesMatchingPageAndHandlesDocxXml() {
         val chunks = (1..10).map { page ->
             DocumentChunk(

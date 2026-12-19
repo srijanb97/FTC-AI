@@ -4,15 +4,15 @@
 
 ---
 
-## Core Capabilities (`v1.3.2`)
+## Core Capabilities (`v1.3.3`)
 
 - **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
 - **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet, and 1-tap copy.
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales Neo Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
 - **Neo Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), clickable inline `[1]` `[2]` citations & links, and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
-- **Persistent In-Chat Memory & Local Memory Bank**: Warm KV-cache preservation across turns, SQLite conversation hydration across restarts/tab switches, multimodal recent-photo recall for follow-ups (*"translate it again"*), and a local cross-chat **Memory Bank** (say *"Remember that..."* or manage saved facts in Settings).
+- **Persistent In-Chat Memory & Local Memory Bank**: Warm KV-cache preservation across turns, SQLite conversation hydration across restarts/tab switches, always-on multimodal recent-photo recall & visual re-grounding across warm/compacted/expanded/retry turns (*"translate it again"*, *"in English"*, *"not proper, retry"*), and a local cross-chat **Memory Bank** (say *"Remember that..."* or manage saved facts in Settings).
 - **Offline PDF & Document Reader (On-Device RAG)**: Attach `.pdf` (selectable text via Apache-2.0 `pdfbox-android` + scanned PDF fallback via Android `PdfRenderer` → Gemma 4 Vision), `.docx`, `.txt`, `.md`, `.csv`, `.json`, and code files from the `+` dropdown. Files stay attached across follow-up turns with offline BM25 page/section retrieval scaled to the active context window.
-- **Multimodal Vision & Native Multilingual Voice**: Camera capture & gallery images for **Gemma 4 Vision** (`ImageDecoder` with EXIF orientation & resizing), plus native in-app 16 kHz PCM WAV recording (`AudioRecord`) passed directly via `Content.AudioFile` + `audioBackend` so **Gemma 4** hears spoken native languages verbatim without Google Speech Services transliteration (auto-deleting temp WAVs after inference).
+- **Multimodal Vision & Native Multilingual Voice**: Camera capture & gallery images for **Gemma 4 Vision** (`ImageDecoder` with EXIF orientation & crisp 1280px scaling), plus native in-app 16 kHz PCM WAV recording (`AudioRecord`) passed directly via `Content.AudioFile` + `audioBackend` so **Gemma 4** hears spoken native languages verbatim without Google Speech Services transliteration (auto-deleting temp WAVs after inference).
 - **Native MCP (Model Context Protocol) Support**: Streamable HTTP JSON-RPC 2.0 + SSE client (`McpClient`) with `initialize`, `Mcp-Session-Id`, `tools/list`, `tools/call`, Bearer auth, and 1-tap presets (**DeepWiki**, **Context7 Docs**), plus built-in **Neo Device Tools** (`get_current_datetime`, `calculate_math`, `get_device_status`, `web_search`, and focused `fetch_webpage`). Master ON/OFF switch & server management live cleanly in **Settings → MCP Tools & Servers**.
 - **Clean Streaming Output & Collapsible Thinking**: Real-time markdown symbol stripping (`**`, `#`, `##`, `###`, `---`) into clean formatted prose & code blocks, plus a collapsible **Thinking** accordion separating reasoning traces (`<|channel>thought...<channel|>`, `<think>...</think>`) from the final answer.
 - **Resilient Background Model Downloads & Hugging Face Scanner**: `dataSync` Foreground Service (`ModelDownloadService`) with WakeLock, live notification progress + Pause action, HTTP `Range` resume/retry, curated Apache-2.0 catalog, local `.litertlm` import, and a Hugging Face repo `.litertlm` scanner.
@@ -22,6 +22,11 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.3` (`versionCode 23` — 2026-12-19) — Reliable Multimodal Image Follow-Up Memory
+- **Always Re-Ground Recent Images on Vision Follow-Ups**: Removed the `!wasSessionWarmBeforeLoad` gate that skipped re-attaching recent chat images during warm sessions, compaction, and adaptive context expansion — preventing small on-device VLMs (like Gemma 4 with 512-token local sliding-window attention) from losing visual context and asking for the source/image again.
+- **Smarter Follow-Up & Retry Detection (`MemoryHelper`)**: Automatically recalls a photo shared in the immediately preceding turn (and up to 4 turns back for vision follow-ups) across phrasing like *"in English"*, *"not proper, try again"*, *"retry"*, and *"line by line"*, while respecting explicit topic switches (*"new topic"*, *"forget the image"*).
+- **Safe Image KV-Slot Tracking & Retry Refresh (`LocalInferenceEngine`, `LocalSideViewModel`)**: Tracks per-conversation image counts against `MAX_IMAGES_PER_CONVERSATION` and refreshes the KV cache before retrying an image request so stale Turn-1 answers never anchor the model away from freshly re-reading the pixels, plus bumped attachment resolution to `1280px` (JPEG 92%) for sharper foreign-script OCR and translation.
 
 ### `v1.3.2` (`versionCode 22` — 2026-12-19) — Clickable Inline Citations & Web-Only Citations
 - **Web-Only Citations**: Removed citation hints from offline base system prompts so `[1]` `[2]` citations appear **only** when Web Search (Neo Search) is turned ON.
@@ -116,7 +121,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (39 tests across Core, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
+# Run JVM unit tests (40 tests across Core, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK
