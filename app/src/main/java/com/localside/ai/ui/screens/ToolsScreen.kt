@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
@@ -63,6 +64,7 @@ import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.MarkdownCodeText
 import com.localside.ai.ui.components.ModelPickerBottomSheet
 import com.localside.ai.ui.components.PendingAudioBar
+import com.localside.ai.ui.components.PendingDocumentBar
 import com.localside.ai.ui.components.PendingImageBar
 import com.localside.ai.ui.components.VoiceRecordingBar
 import com.localside.ai.ui.components.WebSourcesStrip
@@ -97,6 +99,7 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setToolAttachment(path) },
         onAudioAttached = { path, durationMs -> viewModel.setToolAudioAttachment(path, durationMs) },
+        onDocumentAttached = { doc -> viewModel.setToolDocument(doc) },
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
@@ -234,6 +237,13 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                     ) {
                         val plusActions = listOf(
                             ComposerPlusAction(
+                                icon = Icons.Default.Description,
+                                title = "Attach File (PDF, Docs, Code)",
+                                subtitle = "Summarize, translate, or analyze a file",
+                                active = state.attachedDocument != null,
+                                onClick = { mediaController.openDocument() }
+                            ),
+                            ComposerPlusAction(
                                 icon = Icons.Default.Mic,
                                 title = if (mediaController.isRecordingAudio) "Stop & Attach Voice" else "Record Voice Clip",
                                 subtitle = "Raw audio · any language",
@@ -260,7 +270,7 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                             ),
                             ComposerPlusAction(
                                 icon = Icons.Default.Public,
-                                title = "Web Search",
+                                title = "Deep Web Search",
                                 subtitle = "Include live web context",
                                 badge = if (state.webSearchEnabled) "ON" else "OFF",
                                 active = state.webSearchEnabled,
@@ -273,7 +283,8 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                             hasActiveFeature = state.webSearchEnabled ||
                                 mediaController.isRecordingAudio ||
                                 state.attachedAudioPath != null ||
-                                state.attachedImagePath != null
+                                state.attachedImagePath != null ||
+                                state.attachedDocument != null
                         )
                         if (state.webSearchEnabled) {
                             CompactPill(
@@ -299,7 +310,8 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                         val canRun = (
                             state.inputText.isNotBlank() ||
                                 state.attachedImagePath != null ||
-                                state.attachedAudioPath != null
+                                state.attachedAudioPath != null ||
+                                state.attachedDocument != null
                             ) && readyModels.isNotEmpty() && !mediaController.isRecordingAudio
                         CompactIconButton(
                             icon = Icons.Default.PlayArrow,
@@ -321,6 +333,19 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                 amplitude = mediaController.recordingAmplitude,
                 onCancel = { mediaController.cancelAudioRecording() },
                 onDone = { mediaController.stopAndAttachAudio() }
+            )
+        }
+
+        state.attachedDocument?.let { doc ->
+            PendingDocumentBar(
+                document = doc,
+                visionSupportedByCurrentModel = selectedModel?.spec?.supportsVision == true,
+                onRemove = { viewModel.setToolDocument(null) },
+                onSwitchToVisionModel = if (hasAnyVisionModel) {
+                    { viewModel.switchToVisionModelForTools() }
+                } else {
+                    { viewModel.selectTab(AppTab.MODELS) }
+                }
             )
         }
 

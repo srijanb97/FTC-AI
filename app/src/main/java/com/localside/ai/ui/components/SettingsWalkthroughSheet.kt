@@ -48,6 +48,13 @@ private data class SettingGuideItem(
 private val SettingsGuideItems = listOf(
     SettingGuideItem(
         icon = Icons.Default.Psychology,
+        title = "Memory (Long-Term & In-Chat)",
+        recommended = "ON",
+        whatItIs = "Lets FTC-AI remember personal facts and preferences across all your chats (stored 100% locally on your phone), while keeping every active conversation's history and recent photos intact.",
+        whatChangingDoes = "When ON, you can say 'Remember that...' in chat or add facts here (like your diet, preferred language, or coding style) and FTC-AI will use them automatically. Turn OFF or tap × anytime to remove memories."
+    ),
+    SettingGuideItem(
+        icon = Icons.Default.Psychology,
         title = "Thinking Mode & Budget",
         recommended = "OFF for quick chat · ON (512–1024) for math/logic",
         whatItIs = "Lets the AI pause and work through tough questions on virtual 'scratch paper' before giving you the final answer. You can tap the Thinking arrow in chat to see or hide its thought steps.",

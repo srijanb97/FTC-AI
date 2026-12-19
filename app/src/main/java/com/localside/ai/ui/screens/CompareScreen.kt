@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -61,6 +62,7 @@ import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.MarkdownCodeText
 import com.localside.ai.ui.components.ModelPickerBottomSheet
 import com.localside.ai.ui.components.PendingAudioBar
+import com.localside.ai.ui.components.PendingDocumentBar
 import com.localside.ai.ui.components.PendingImageBar
 import com.localside.ai.ui.components.VoiceRecordingBar
 import com.localside.ai.ui.components.WebSourcesStrip
@@ -86,6 +88,7 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setCompareAttachment(path) },
         onAudioAttached = { path, durationMs -> viewModel.setCompareAudioAttachment(path, durationMs) },
+        onDocumentAttached = { doc -> viewModel.setCompareDocument(doc) },
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
@@ -180,6 +183,13 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                         ) {
                             val plusActions = listOf(
                                 ComposerPlusAction(
+                                    icon = Icons.Default.Description,
+                                    title = "Attach File (PDF, Docs, Code)",
+                                    subtitle = "Compare how both models analyze a file",
+                                    active = state.attachedDocument != null,
+                                    onClick = { mediaController.openDocument() }
+                                ),
+                                ComposerPlusAction(
                                     icon = Icons.Default.Mic,
                                     title = if (mediaController.isRecordingAudio) "Stop & Attach Voice" else "Record Voice Clip",
                                     subtitle = "Raw audio · any language",
@@ -215,8 +225,8 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                                 ),
                                 ComposerPlusAction(
                                     icon = Icons.Default.Public,
-                                    title = "Web Search",
-                                    subtitle = "Ground both models on live web",
+                                    title = "Deep Web Search",
+                                    subtitle = "Ground both models on live pages",
                                     badge = if (state.webSearchEnabled) "ON" else "OFF",
                                     active = state.webSearchEnabled,
                                     onClick = { viewModel.toggleCompareWebSearch(!state.webSearchEnabled) }
@@ -228,7 +238,8 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                                     state.webSearchEnabled ||
                                     mediaController.isRecordingAudio ||
                                     state.attachedAudioPath != null ||
-                                    state.attachedImagePath != null
+                                    state.attachedImagePath != null ||
+                                    state.attachedDocument != null
                             )
                             if (state.codingMode) {
                                 CompactPill(
@@ -262,7 +273,8 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                             val canRun = (
                                 state.prompt.isNotBlank() ||
                                     state.attachedImagePath != null ||
-                                    state.attachedAudioPath != null
+                                    state.attachedAudioPath != null ||
+                                    state.attachedDocument != null
                                 ) && readyModels.isNotEmpty() && !mediaController.isRecordingAudio
                             CompactIconButton(
                                 icon = Icons.Default.PlayArrow,
@@ -284,6 +296,15 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                     amplitude = mediaController.recordingAmplitude,
                     onCancel = { mediaController.cancelAudioRecording() },
                     onDone = { mediaController.stopAndAttachAudio() }
+                )
+            }
+
+            state.attachedDocument?.let { doc ->
+                PendingDocumentBar(
+                    document = doc,
+                    visionSupportedByCurrentModel =
+                        modelAEntry?.spec?.supportsVision == true && modelBEntry?.spec?.supportsVision == true,
+                    onRemove = { viewModel.setCompareDocument(null) }
                 )
             }
 

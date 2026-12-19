@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
@@ -76,7 +77,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.localside.ai.search.WebSource
+import com.localside.ai.util.AttachedDocument
 import com.localside.ai.util.AudioAttachmentHelper
+import com.localside.ai.util.DocumentAttachmentHelper
 import com.localside.ai.util.ImageAttachmentHelper
 import com.localside.ai.util.VoiceClipRecorder
 import java.io.File
@@ -87,6 +90,7 @@ import kotlinx.coroutines.withContext
 class MediaPickerController(
     val openGallery: () -> Unit,
     val openCamera: () -> Unit,
+    val openDocument: () -> Unit,
     val startAudioRecording: () -> Unit,
     val stopAndAttachAudio: () -> Unit,
     val cancelAudioRecording: () -> Unit,
@@ -99,6 +103,7 @@ class MediaPickerController(
 fun rememberMediaPickerController(
     onImageAttached: (String) -> Unit,
     onAudioAttached: (filePath: String, durationMs: Long) -> Unit,
+    onDocumentAttached: (AttachedDocument) -> Unit = {},
     onMessage: (String) -> Unit
 ): MediaPickerController {
     val context = LocalContext.current
@@ -115,6 +120,24 @@ fun rememberMediaPickerController(
     DisposableEffect(recorder) {
         onDispose {
             recorder.cancel()
+        }
+    }
+
+    val documentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onMessage("Reading attached file...")
+            scope.launch {
+                DocumentAttachmentHelper.loadDocument(context, uri)
+                    .onSuccess { doc ->
+                        onDocumentAttached(doc)
+                        onMessage("Attached ${doc.displayName}")
+                    }
+                    .onFailure { err ->
+                        onMessage(err.message ?: "Could not read selected file.")
+                    }
+            }
         }
     }
 
@@ -230,6 +253,18 @@ fun rememberMediaPickerController(
                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
         },
+        openDocument = {
+            documentLauncher.launch(
+                arrayOf(
+                    "application/pdf",
+                    "text/*",
+                    "application/json",
+                    "application/xml",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "*/*"
+                )
+            )
+        },
         startAudioRecording = {
             val hasPerm = ContextCompat.checkSelfPermission(
                 context,
@@ -258,6 +293,105 @@ fun rememberMediaPickerController(
         recordingElapsedMs = recordingElapsedMs,
         recordingAmplitude = recordingAmplitude
     )
+}
+
+@Composable
+fun PendingDocumentBar(
+    document: AttachedDocument,
+    visionSupportedByCurrentModel: Boolean,
+    onRemove: () -> Unit,
+    onSwitchToVisionModel: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val needsVision = document.isScannedPdf && !visionSupportedByCurrentModel
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                modifier = Modifier.size(30.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (!needsVision) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = document.summaryLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (document.isScannedPdf) {
+                            "Scanned PDF · stays attached for follow-ups (Vision)"
+                        } else {
+                            "${FormatUtils.formatBytes(document.sizeBytes)} · stays attached for follow-up questions"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${document.displayName} is a scanned PDF. Switch to Gemma 4 for Vision.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onSwitchToVisionModel != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.clickable(onClick = onSwitchToVisionModel)
+                        ) {
+                            Text(
+                                text = "Switch",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            IconButton(onClick = onRemove, modifier = Modifier.size(24.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Detach file",
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
 }
 
 data class ComposerPlusAction(

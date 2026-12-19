@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
@@ -79,6 +80,7 @@ import com.localside.ai.ui.components.ModelPickerBottomSheet
 import com.localside.ai.ui.components.NeonHomeEmptyState
 import com.localside.ai.ui.components.NeonNoModelsWelcomeCard
 import com.localside.ai.ui.components.PendingAudioBar
+import com.localside.ai.ui.components.PendingDocumentBar
 import com.localside.ai.ui.components.PendingImageBar
 import com.localside.ai.ui.components.VoiceRecordingBar
 import com.localside.ai.ui.components.WebSourcesStrip
@@ -113,6 +115,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
     val mediaController = rememberMediaPickerController(
         onImageAttached = { path -> viewModel.setChatAttachment(path) },
         onAudioAttached = { path, durationMs -> viewModel.setChatAudioAttachment(path, durationMs) },
+        onDocumentAttached = { doc -> viewModel.setChatDocument(doc) },
         onMessage = { msg -> viewModel.showMessage(msg) }
     )
 
@@ -277,6 +280,19 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
             )
         }
 
+        chatState.attachedDocument?.let { doc ->
+            PendingDocumentBar(
+                document = doc,
+                visionSupportedByCurrentModel = selectedModel?.spec?.supportsVision == true,
+                onRemove = { viewModel.setChatDocument(null) },
+                onSwitchToVisionModel = if (hasAnyVisionModel) {
+                    { viewModel.switchToVisionModelForChat() }
+                } else {
+                    { viewModel.selectTab(AppTab.MODELS) }
+                }
+            )
+        }
+
         chatState.attachedImagePath?.let { path ->
             PendingImageBar(
                 imagePath = path,
@@ -309,8 +325,9 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                     if (input.isEmpty()) {
                         Text(
                             text = when {
+                                chatState.attachedDocument != null -> "Ask anything about ${chatState.attachedDocument?.displayName}..."
                                 chatState.attachedAudioPath != null -> "Add instruction (e.g., Translate this sentence)..."
-                                chatState.webSearchEnabled -> "Ask anything (web search on)..."
+                                chatState.webSearchEnabled -> "Ask anything (deep web search on)..."
                                 else -> "Ask anything..."
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -343,6 +360,13 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                     ) {
                         val plusActions = listOf(
                             ComposerPlusAction(
+                                icon = Icons.Default.Description,
+                                title = "Attach File (PDF, Docs, Code)",
+                                subtitle = "Stays attached for follow-up questions",
+                                active = chatState.attachedDocument != null,
+                                onClick = { mediaController.openDocument() }
+                            ),
+                            ComposerPlusAction(
                                 icon = Icons.Default.Mic,
                                 title = if (mediaController.isRecordingAudio) "Stop & Attach Voice" else "Record Voice Clip",
                                 subtitle = "Raw audio · any language, no transliteration",
@@ -369,8 +393,8 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             ),
                             ComposerPlusAction(
                                 icon = Icons.Default.Public,
-                                title = "Web Search",
-                                subtitle = "Live web & breaking news grounding",
+                                title = "Deep Web Search",
+                                subtitle = "Reads real pages, guides & breaking news",
                                 badge = if (chatState.webSearchEnabled) "ON" else "OFF",
                                 active = chatState.webSearchEnabled,
                                 dividerBefore = true,
@@ -390,7 +414,8 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             hasActiveFeature = chatState.webSearchEnabled ||
                                 mediaController.isRecordingAudio ||
                                 chatState.attachedAudioPath != null ||
-                                chatState.attachedImagePath != null
+                                chatState.attachedImagePath != null ||
+                                chatState.attachedDocument != null
                         )
 
                         if (chatState.webSearchEnabled) {
@@ -425,14 +450,19 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                         val canSend = (
                             input.isNotBlank() ||
                                 chatState.attachedImagePath != null ||
-                                chatState.attachedAudioPath != null
+                                chatState.attachedAudioPath != null ||
+                                chatState.attachedDocument != null
                             ) && readyModels.isNotEmpty() && !mediaController.isRecordingAudio
                         CompactIconButton(
                             icon = Icons.Default.ArrowUpward,
                             contentDescription = "Send",
                             onClick = {
                                 val toSend = input.trim()
-                                if (toSend.isNotEmpty() || chatState.attachedImagePath != null || chatState.attachedAudioPath != null) {
+                                if (toSend.isNotEmpty() ||
+                                    chatState.attachedImagePath != null ||
+                                    chatState.attachedAudioPath != null ||
+                                    chatState.attachedDocument != null
+                                ) {
                                     input = ""
                                     viewModel.sendChatMessage(toSend)
                                 }

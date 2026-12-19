@@ -9,6 +9,8 @@ import com.localside.ai.engine.LocalInferenceEngine
 import com.localside.ai.mcp.McpManager
 import com.localside.ai.search.WebSearchClient
 import com.localside.ai.util.AudioAttachmentHelper
+import com.localside.ai.util.DocumentAttachmentHelper
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
 class AppContainer(application: Application) {
     val hardwareProfile: DeviceHardwareProfile = DeviceHardwareProfile.detect(application)
@@ -34,7 +36,9 @@ class LocalSideApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { PDFBoxResourceLoader.init(this) }
         AudioAttachmentHelper.cleanupOldClips(this)
+        DocumentAttachmentHelper.cleanupOldTempDocs(this)
         container = AppContainer(this)
     }
 

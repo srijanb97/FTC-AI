@@ -27,6 +27,12 @@ data class ChatMessageEntity(
     val sourcesJson: String? = null
 )
 
+data class UserMemoryEntity(
+    val id: Long,
+    val content: String,
+    val createdAt: Long
+)
+
 data class CompareRunEntity(
     val id: Long,
     val prompt: String,
@@ -116,6 +122,16 @@ class LocalSideDatabase(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE user_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -127,6 +143,17 @@ class LocalSideDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE chat_messages ADD COLUMN image_path TEXT")
             db.execSQL("ALTER TABLE chat_messages ADD COLUMN sources_json TEXT")
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS user_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    content TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
         }
     }
 
@@ -347,8 +374,48 @@ class LocalSideDatabase(context: Context) : SQLiteOpenHelper(
         return out
     }
 
+    fun listMemories(): List<UserMemoryEntity> {
+        val out = mutableListOf<UserMemoryEntity>()
+        readableDatabase.rawQuery(
+            "SELECT id, content, created_at FROM user_memories ORDER BY created_at DESC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out += UserMemoryEntity(
+                    id = cursor.getLong(0),
+                    content = cursor.getString(1),
+                    createdAt = cursor.getLong(2)
+                )
+            }
+        }
+        return out
+    }
+
+    fun addMemory(content: String): UserMemoryEntity? {
+        val cleaned = content.trim().replace(Regex("\\s+"), " ").take(200)
+        if (cleaned.isBlank()) return null
+        val existing = listMemories().firstOrNull { it.content.equals(cleaned, ignoreCase = true) }
+        if (existing != null) return existing
+
+        val now = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put("content", cleaned)
+            put("created_at", now)
+        }
+        val id = writableDatabase.insert("user_memories", null, values)
+        return UserMemoryEntity(id = id, content = cleaned, createdAt = now)
+    }
+
+    fun deleteMemory(id: Long) {
+        writableDatabase.delete("user_memories", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun clearMemories() {
+        writableDatabase.delete("user_memories", null, null)
+    }
+
     companion object {
         private const val DB_NAME = "localside.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

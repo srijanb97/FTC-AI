@@ -12,8 +12,8 @@ android {
         applicationId = "com.localside.ai"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.1.4"
+        versionCode = 16
+        versionName = "1.1.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -91,6 +91,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
     implementation("androidx.documentfile:documentfile:1.1.0")
+
+    // Offline PDF text extraction (Apache 2.0)
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // Coroutines & Networking for resumable model downloads
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")

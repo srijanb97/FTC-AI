@@ -11,7 +11,9 @@ import com.localside.ai.data.AppSettings
 import com.localside.ai.data.ChatMessageEntity
 import com.localside.ai.data.ChatSessionEntity
 import com.localside.ai.data.CompareRunEntity
+import com.localside.ai.data.MemoryHelper
 import com.localside.ai.data.ModelEntry
+import com.localside.ai.data.UserMemoryEntity
 import com.localside.ai.engine.ActiveBackend
 import com.localside.ai.engine.BackendPreference
 import com.localside.ai.engine.DeviceHardwareProfile
@@ -27,7 +29,10 @@ import com.localside.ai.engine.SystemPersona
 import com.localside.ai.search.WebSearchClient
 import com.localside.ai.search.WebSource
 import com.localside.ai.search.WebSourceSerializer
+import com.localside.ai.util.AttachedDocument
 import com.localside.ai.util.AudioAttachmentHelper
+import com.localside.ai.util.DocumentAttachmentHelper
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,6 +77,7 @@ data class CompareUiState(
     val attachedImagePath: String? = null,
     val attachedAudioPath: String? = null,
     val attachedAudioDurationMs: Long = 0L,
+    val attachedDocument: AttachedDocument? = null,
     val searchStatus: String? = null,
     val webSources: List<WebSource> = emptyList(),
     val isRunning: Boolean = false,
@@ -89,6 +95,7 @@ data class ToolsUiState(
     val attachedImagePath: String? = null,
     val attachedAudioPath: String? = null,
     val attachedAudioDurationMs: Long = 0L,
+    val attachedDocument: AttachedDocument? = null,
     val webSearchEnabled: Boolean = false,
     val webSources: List<WebSource> = emptyList(),
     val outputText: String = "",
@@ -105,6 +112,7 @@ data class ChatUiState(
     val attachedImagePath: String? = null,
     val attachedAudioPath: String? = null,
     val attachedAudioDurationMs: Long = 0L,
+    val attachedDocument: AttachedDocument? = null,
     val webSearchEnabled: Boolean = false,
     val mcpEnabled: Boolean = true,
     val searchStatus: String? = null,
@@ -128,6 +136,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     val settings: StateFlow<AppSettings> = settingsStore.settings
     val engineState: StateFlow<LoadedModelState> = engine.state
     val mcpServers: StateFlow<List<com.localside.ai.mcp.McpServerConfig>> = mcpManager.servers
+
+    private val _memories = MutableStateFlow<List<UserMemoryEntity>>(emptyList())
+    val memories: StateFlow<List<UserMemoryEntity>> = _memories.asStateFlow()
 
     private val _selectedTab = MutableStateFlow(AppTab.CHAT)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
@@ -159,7 +170,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             val activeSession = sessions.firstOrNull()
             val messages = activeSession?.let { database.listMessages(it.id) }.orEmpty()
             val compareHistory = database.listCompareRuns()
+            val savedMemories = database.listMemories()
 
+            _memories.value = savedMemories
             _chatState.update {
                 it.copy(
                     sessions = sessions,
@@ -418,6 +431,47 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         settingsStore.update { it.copy(hasCompletedOnboarding = false) }
     }
 
+    // --- Long-Term Memory Bank ---
+
+    fun updateMemoryEnabled(enabled: Boolean) {
+        settingsStore.update { it.copy(memoryEnabled = enabled) }
+        _snackbarMessage.value = if (enabled) "Long-term memory enabled" else "Long-term memory paused"
+    }
+
+    fun addUserMemory(fact: String) {
+        val cleaned = fact.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            database.addMemory(cleaned)
+            _memories.value = database.listMemories()
+            _snackbarMessage.value = "Saved to Memory"
+        }
+    }
+
+    fun deleteUserMemory(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.deleteMemory(id)
+            _memories.value = database.listMemories()
+        }
+    }
+
+    fun clearAllUserMemories() {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.clearMemories()
+            _memories.value = emptyList()
+            _snackbarMessage.value = "All memories cleared"
+        }
+    }
+
+    private fun resolvedSystemPromptWithMemory(currentSettings: AppSettings = settings.value): String {
+        val base = currentSettings.resolvedSystemPrompt()
+        return if (currentSettings.memoryEnabled && _memories.value.isNotEmpty()) {
+            MemoryHelper.appendMemoriesToSystemPrompt(base, _memories.value)
+        } else {
+            base
+        }
+    }
+
     // --- Chat ---
 
     fun selectChatModel(modelId: String) {
@@ -456,6 +510,14 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setChatDocument(doc: AttachedDocument?) {
+        val previous = _chatState.value.attachedDocument
+        if (previous != null && previous.id != doc?.id) {
+            DocumentAttachmentHelper.cleanupDocumentAssets(previous)
+        }
+        _chatState.update { it.copy(attachedDocument = doc, error = null) }
+    }
+
     fun toggleChatWebSearch(enabled: Boolean) {
         _chatState.update { it.copy(webSearchEnabled = enabled) }
     }
@@ -463,6 +525,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     fun createNewChat() {
         stopActiveGeneration()
         AudioAttachmentHelper.cleanupClip(_chatState.value.attachedAudioPath)
+        DocumentAttachmentHelper.cleanupDocumentAssets(_chatState.value.attachedDocument)
         viewModelScope.launch(Dispatchers.IO) {
             val session = database.createSession("New Chat", settings.value.selectedChatModelId)
             val sessions = database.listSessions()
@@ -474,6 +537,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     attachedImagePath = null,
                     attachedAudioPath = null,
                     attachedAudioDurationMs = 0L,
+                    attachedDocument = null,
                     webSearchEnabled = settings.value.webSearchDefaultOn,
                     streamingSources = emptyList(),
                     streamingReply = "",
@@ -482,30 +546,31 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
             engine.resetConversation(
-                systemPrompt = settings.value.resolvedSystemPrompt(),
-                sampling = currentChatSampling()
+                systemPrompt = resolvedSystemPromptWithMemory(),
+                sampling = currentChatSampling(),
+                sessionTag = "chat_${session.id}"
             )
         }
     }
 
     fun openChatSession(sessionId: Long) {
         stopActiveGeneration()
+        DocumentAttachmentHelper.cleanupDocumentAssets(_chatState.value.attachedDocument)
         viewModelScope.launch(Dispatchers.IO) {
             val messages = database.listMessages(sessionId)
             _chatState.update {
                 it.copy(
                     activeSessionId = sessionId,
                     messages = messages,
+                    attachedDocument = null,
                     streamingReply = "",
                     streamingSources = emptyList(),
                     searchStatus = null,
                     error = null
                 )
             }
-            engine.resetConversation(
-                systemPrompt = settings.value.resolvedSystemPrompt(),
-                sampling = currentChatSampling()
-            )
+            // Note: we do NOT wipe KV cache here — loadModel(sessionTag = "chat_$sessionId", seedHistory = ...)
+            // will hydrate the conversation from SQLite history seamlessly when the next message is sent.
         }
     }
 
@@ -530,10 +595,12 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         val imagePath = currentChat.attachedImagePath
         val audioPath = currentChat.attachedAudioPath
         val audioDurationMs = currentChat.attachedAudioDurationMs
+        val attachedDoc = currentChat.attachedDocument
         val trimmedInput = rawPrompt.trim()
 
         val prompt = trimmedInput.ifEmpty {
             when {
+                attachedDoc != null -> "Summarize the attached file (${attachedDoc.displayName}) and highlight its key points."
                 audioPath != null && imagePath != null ->
                     "Listen carefully to the voice clip in its original language and inspect the attached image, then respond."
                 audioPath != null ->
@@ -550,9 +617,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        if (imagePath != null && !model.spec.supportsVision) {
+        if ((imagePath != null || (attachedDoc?.isScannedPdf == true)) && !model.spec.supportsVision) {
             _chatState.update {
-                it.copy(error = "${model.spec.name} is text-only. Switch to Gemma 4 E2B or E4B to send images/camera photos.")
+                it.copy(error = "${model.spec.name} is text-only. Switch to Gemma 4 E2B or E4B for images and scanned PDFs.")
             }
             return
         }
@@ -564,12 +631,17 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val displayUserMessage = when {
-            audioPath != null && trimmedInput.isNotEmpty() ->
-                "$trimmedInput\n[Voice clip · ${AudioAttachmentHelper.formatDuration(audioDurationMs)}]"
-            audioPath != null ->
-                "Voice clip (${AudioAttachmentHelper.formatDuration(audioDurationMs)})"
-            else -> prompt
+        val displayUserMessage = buildString {
+            when {
+                audioPath != null && trimmedInput.isNotEmpty() ->
+                    append("$trimmedInput\n[Voice clip · ${AudioAttachmentHelper.formatDuration(audioDurationMs)}]")
+                audioPath != null ->
+                    append("Voice clip (${AudioAttachmentHelper.formatDuration(audioDurationMs)})")
+                else -> append(prompt)
+            }
+            if (attachedDoc != null && !trimmedInput.contains(attachedDoc.displayName, ignoreCase = true)) {
+                append("\n[File: ${attachedDoc.displayName}]")
+            }
         }
 
         val useWebSearch = currentChat.webSearchEnabled
@@ -578,6 +650,17 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
             try {
+                // Auto-save explicit user memory ("Remember that...") into local Memory Bank
+                if (currentSettings.memoryEnabled && trimmedInput.isNotEmpty()) {
+                    MemoryHelper.extractExplicitMemory(trimmedInput)?.let { fact ->
+                        withContext(Dispatchers.IO) {
+                            database.addMemory(fact)
+                            _memories.value = database.listMemories()
+                        }
+                        _snackbarMessage.value = "Saved to Memory: ${fact.take(48)}"
+                    }
+                }
+
                 val sessionId = withContext(Dispatchers.IO) {
                     val existingId = _chatState.value.activeSessionId
                     if (existingId != null) {
@@ -601,7 +684,11 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val updatedMessages = withContext(Dispatchers.IO) { database.listMessages(sessionId) }
                 val updatedSessions = withContext(Dispatchers.IO) { database.listSessions() }
+                val priorMessages = updatedMessages.dropLast(1)
+                val priorHistory = priorMessages.map { it.isUser to it.content }
+                val priorUserTexts = priorMessages.filter { it.isUser }.map { it.content }
 
+                // Keep attachedDocument attached across follow-up turns until user taps X!
                 _chatState.update {
                     it.copy(
                         sessions = updatedSessions,
@@ -618,12 +705,24 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
 
+                // 1. Document context (if a PDF/doc is attached)
+                val promptWithDoc = if (attachedDoc != null) {
+                    DocumentAttachmentHelper.buildDocumentGroundedPrompt(
+                        userQuery = prompt,
+                        doc = attachedDoc
+                    )
+                } else {
+                    prompt
+                }
+
+                // 2. Deep Web Search (with conversational follow-up query rewriting!)
                 var foundSources: List<WebSource> = emptyList()
                 val finalPrompt = if (useWebSearch) {
                     val searchRes = webSearchClient.search(
                         query = prompt,
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
                         maxResults = currentSettings.webSearchDepth,
+                        recentUserTurns = priorUserTexts,
                         onStatus = { status ->
                             _chatState.update { it.copy(searchStatus = status) }
                         }
@@ -631,7 +730,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     searchRes.onSuccess { res ->
                         foundSources = res.sources
                         val readDetail = if (res.pagesReadCount > 0) {
-                            " · read ${res.pagesReadCount} articles"
+                            " · deep-read ${res.pagesReadCount} pages"
                         } else {
                             ""
                         }
@@ -646,9 +745,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                             it.copy(searchStatus = "Web search skipped (${err.message}); answering offline...")
                         }
                     }
-                    WebSearchClient.buildGroundedPrompt(prompt, foundSources)
+                    WebSearchClient.buildGroundedPrompt(promptWithDoc, foundSources)
                 } else {
-                    prompt
+                    promptWithDoc
                 }
 
                 val (mcpToolSig, mcpToolProviders) = if (_chatState.value.mcpEnabled) {
@@ -659,6 +758,10 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     "" to emptyList()
                 }
 
+                val sessionTag = "chat_$sessionId"
+                val wasSessionWarmBeforeLoad = engine.isSessionWarm(sessionTag, model.localPath)
+                val systemPromptWithMemory = resolvedSystemPromptWithMemory(currentSettings)
+
                 val loadResult = engine.loadModel(
                     modelId = model.spec.id,
                     modelName = model.spec.name,
@@ -667,11 +770,13 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     supportsVision = model.spec.supportsVision,
                     supportsAudio = model.spec.supportsAudio,
                     backendPreference = currentSettings.backendPreference,
-                    systemPrompt = currentSettings.resolvedSystemPrompt(),
+                    systemPrompt = systemPromptWithMemory,
                     sampling = currentChatSampling(),
                     runtimeTuning = currentSettings.toEngineRuntimeTuning(),
                     tools = mcpToolProviders,
-                    toolSignature = mcpToolSig
+                    toolSignature = mcpToolSig,
+                    sessionTag = sessionTag,
+                    seedHistory = priorHistory
                 )
 
                 if (loadResult.isFailure) {
@@ -685,18 +790,39 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
-                val images = listOfNotNull(imagePath)
+                // Multimodal photo recall: if conversation was freshly hydrated (e.g. after app restart,
+                // tab switch, or compaction) and user refers back to a recent photo ("translate it again"),
+                // seamlessly re-attach the most recent image from this chat!
+                val recalledImagePath: String? = if (
+                    imagePath == null &&
+                    !wasSessionWarmBeforeLoad &&
+                    model.spec.supportsVision &&
+                    MemoryHelper.isLikelyImageFollowUp(prompt)
+                ) {
+                    priorMessages
+                        .takeLast(6)
+                        .asReversed()
+                        .firstOrNull { !it.imagePath.isNullOrBlank() && File(it.imagePath).exists() }
+                        ?.imagePath
+                } else {
+                    null
+                }
+
+                val images = buildList {
+                    imagePath?.let { add(it) }
+                    recalledImagePath?.let { add(it) }
+                    if (attachedDoc?.isScannedPdf == true) {
+                        addAll(attachedDoc.renderedPageImagePaths)
+                    }
+                }
                 val audios = listOfNotNull(audioPath)
                 val genTuning = currentSettings.toGenerationTuning()
-                val priorHistory = updatedMessages
-                    .dropLast(1) // exclude current user message being sent now
-                    .map { it.isUser to it.content }
 
                 // Proactive sliding-window rollover if KV cache is approaching capacity
                 val currentTokens = engine.getCurrentTokenCount()
                 val contextLimit = engineState.value.estimatedContextLimit.coerceAtLeast(1024)
                 val incomingEstimate = (finalPrompt.length / 3) + 128 +
-                    (if (images.isNotEmpty()) 320 else 0) +
+                    (if (images.isNotEmpty()) 320 * images.size else 0) +
                     (if (audios.isNotEmpty()) 400 else 0) +
                     (if (genTuning.thinkingEnabled) genTuning.thinkingBudget.coerceAtMost(512) else 0)
 
@@ -704,10 +830,11 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     _chatState.update { it.copy(searchStatus = "Context full · refreshing memory...") }
                     engine.compactConversation(
                         recentTurns = priorHistory,
-                        baseSystemPrompt = currentSettings.resolvedSystemPrompt(),
+                        baseSystemPrompt = systemPromptWithMemory,
                         sampling = currentChatSampling(),
                         tools = mcpToolProviders,
-                        toolSignature = mcpToolSig
+                        toolSignature = mcpToolSig,
+                        sessionTag = sessionTag
                     )
                 }
 
@@ -788,10 +915,11 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         engine.compactConversation(
                             recentTurns = priorHistory.takeLast(2),
-                            baseSystemPrompt = currentSettings.resolvedSystemPrompt(),
+                            baseSystemPrompt = systemPromptWithMemory,
                             sampling = currentChatSampling(),
                             tools = mcpToolProviders,
-                            toolSignature = mcpToolSig
+                            toolSignature = mcpToolSig,
+                            sessionTag = sessionTag
                         )
                         _snackbarMessage.value = "Context refreshed automatically (recent memory kept)"
                     } else {
@@ -861,6 +989,14 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setCompareDocument(doc: AttachedDocument?) {
+        val previous = _compareState.value.attachedDocument
+        if (previous != null && previous.id != doc?.id) {
+            DocumentAttachmentHelper.cleanupDocumentAssets(previous)
+        }
+        _compareState.update { it.copy(attachedDocument = doc) }
+    }
+
     fun selectCompareModelA(modelId: String) {
         settingsStore.update { it.copy(compareModelAId = modelId) }
         val model = models.value.firstOrNull { it.spec.id == modelId }
@@ -881,8 +1017,10 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _compareState.value
         val imagePath = state.attachedImagePath
         val audioPath = state.attachedAudioPath
+        val attachedDoc = state.attachedDocument
         val prompt = state.prompt.trim().ifEmpty {
             when {
+                attachedDoc != null -> "Summarize the attached file (${attachedDoc.displayName}) and highlight its key points."
                 audioPath != null -> "Listen carefully to this spoken voice clip in its original language and respond directly."
                 imagePath != null -> "Describe what you see in this image."
                 else -> ""
@@ -902,7 +1040,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         val systemPrompt = if (state.codingMode) {
             SystemPersona.ENGINEER.prompt
         } else {
-            currentSettings.resolvedSystemPrompt()
+            resolvedSystemPromptWithMemory(currentSettings)
         }
         val sampling = if (state.codingMode) SamplingParameters.CODING else currentChatSampling()
 
@@ -931,6 +1069,12 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
 
+                val promptWithDoc = if (attachedDoc != null) {
+                    DocumentAttachmentHelper.buildDocumentGroundedPrompt(prompt, attachedDoc)
+                } else {
+                    prompt
+                }
+
                 var sources: List<WebSource> = emptyList()
                 val effectivePrompt = if (state.webSearchEnabled) {
                     webSearchClient.search(
@@ -954,12 +1098,15 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         .onFailure {
                             _compareState.update { it.copy(searchStatus = "Web search unavailable; running offline") }
                         }
-                    WebSearchClient.buildGroundedPrompt(prompt, sources)
+                    WebSearchClient.buildGroundedPrompt(promptWithDoc, sources)
                 } else {
-                    prompt
+                    promptWithDoc
                 }
 
-                val images = listOfNotNull(imagePath)
+                val images = buildList {
+                    imagePath?.let { add(it) }
+                    if (attachedDoc?.isScannedPdf == true) addAll(attachedDoc.renderedPageImagePaths)
+                }
                 val audios = listOfNotNull(audioPath)
 
                 val resultA = runSingleCompareSlot(
@@ -974,7 +1121,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 if (modelA.spec.id == modelB.spec.id) {
-                    engine.resetConversation(systemPrompt, sampling)
+                    engine.resetConversation(systemPrompt, sampling, sessionTag = "compare_b")
                 }
 
                 val resultB = runSingleCompareSlot(
@@ -1069,7 +1216,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             backendPreference = currentSettings.backendPreference,
             systemPrompt = systemPrompt,
             sampling = sampling,
-            runtimeTuning = currentSettings.toEngineRuntimeTuning()
+            runtimeTuning = currentSettings.toEngineRuntimeTuning(),
+            sessionTag = "compare_${model.spec.id}"
         )
 
         if (loadResult.isFailure) {
@@ -1081,7 +1229,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return slot
         }
 
-        engine.resetConversation(systemPrompt, sampling)
+        engine.resetConversation(systemPrompt, sampling, sessionTag = "compare_${model.spec.id}")
 
         slot = slot.copy(
             phase = CompareSlotPhase.STREAMING,
@@ -1173,6 +1321,14 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setToolDocument(doc: AttachedDocument?) {
+        val previous = _toolsState.value.attachedDocument
+        if (previous != null && previous.id != doc?.id) {
+            DocumentAttachmentHelper.cleanupDocumentAssets(previous)
+        }
+        _toolsState.update { it.copy(attachedDocument = doc, error = null) }
+    }
+
     fun toggleToolWebSearch(enabled: Boolean) {
         _toolsState.update { it.copy(webSearchEnabled = enabled) }
     }
@@ -1199,8 +1355,10 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _toolsState.value
         val imagePath = state.attachedImagePath
         val audioPath = state.attachedAudioPath
+        val attachedDoc = state.attachedDocument
         val input = state.inputText.trim().ifEmpty {
             when {
+                attachedDoc != null -> "Process the attached file (${attachedDoc.displayName}) for the selected task."
                 audioPath != null -> "Listen carefully to the spoken audio clip in its original language and perform the requested task."
                 imagePath != null -> "Analyze this image for the selected task."
                 else -> ""
@@ -1214,9 +1372,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        if (imagePath != null && !model.spec.supportsVision) {
+        if ((imagePath != null || (attachedDoc?.isScannedPdf == true)) && !model.spec.supportsVision) {
             _toolsState.update {
-                it.copy(error = "${model.spec.name} is text-only. Switch to Gemma 4 E2B or E4B to attach images or code screenshots.")
+                it.copy(error = "${model.spec.name} is text-only. Switch to Gemma 4 E2B or E4B for images and scanned PDFs.")
             }
             return
         }
@@ -1231,6 +1389,11 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         val currentSettings = settings.value
         val tool = state.selectedTool
         val basePrompt = tool.buildUserPrompt(input, state.selectedOption)
+        val promptWithDoc = if (attachedDoc != null) {
+            DocumentAttachmentHelper.buildDocumentGroundedPrompt(basePrompt, attachedDoc)
+        } else {
+            basePrompt
+        }
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
@@ -1271,9 +1434,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         .onFailure {
                             _toolsState.update { it.copy(statusText = "Web search skipped · running offline...") }
                         }
-                    WebSearchClient.buildGroundedPrompt(basePrompt, sources)
+                    WebSearchClient.buildGroundedPrompt(promptWithDoc, sources)
                 } else {
-                    basePrompt
+                    promptWithDoc
                 }
 
                 val loadResult = engine.loadModel(
@@ -1286,7 +1449,8 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     backendPreference = currentSettings.backendPreference,
                     systemPrompt = tool.systemPrompt,
                     sampling = tool.sampling,
-                    runtimeTuning = currentSettings.toEngineRuntimeTuning()
+                    runtimeTuning = currentSettings.toEngineRuntimeTuning(),
+                    sessionTag = "tools_${tool.id}"
                 )
 
                 if (loadResult.isFailure) {
@@ -1300,14 +1464,19 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
-                engine.resetConversation(tool.systemPrompt, tool.sampling)
+                engine.resetConversation(tool.systemPrompt, tool.sampling, sessionTag = "tools_${tool.id}")
                 _toolsState.update {
                     it.copy(statusText = "Running ${tool.title} on ${loadResult.getOrNull()?.badgeLabel}...")
                 }
 
+                val images = buildList {
+                    imagePath?.let { add(it) }
+                    if (attachedDoc?.isScannedPdf == true) addAll(attachedDoc.renderedPageImagePaths)
+                }
+
                 engine.generateStream(
                     prompt = builtPrompt,
-                    imagePaths = listOfNotNull(imagePath),
+                    imagePaths = images,
                     audioPaths = listOfNotNull(audioPath),
                     tuning = currentSettings.toGenerationTuning()
                 ).collect { event ->

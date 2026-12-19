@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Icon
@@ -60,10 +61,12 @@ import java.util.Locale
 fun SettingsScreen(viewModel: LocalSideViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
     val profile = viewModel.hardwareProfile
     var hfTokenInput by remember(settings.huggingFaceToken) { mutableStateOf(settings.huggingFaceToken) }
     var searchUrlInput by remember(settings.customSearchUrl) { mutableStateOf(settings.customSearchUrl) }
     var customPromptInput by remember(settings.customSystemPrompt) { mutableStateOf(settings.customSystemPrompt) }
+    var newMemoryInput by remember { mutableStateOf("") }
     var showFineSampling by remember { mutableStateOf(false) }
     var showAddMcpDialog by remember { mutableStateOf(false) }
     var showHelpGuide by remember { mutableStateOf(false) }
@@ -125,6 +128,109 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        // 1b. Long-Term Memory Bank
+        MinimalSectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Memory", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Remember facts across chats · say \"Remember that...\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.memoryEnabled,
+                    onCheckedChange = { viewModel.updateMemoryEnabled(it) }
+                )
+            }
+
+            AnimatedVisibility(visible = settings.memoryEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newMemoryInput,
+                            onValueChange = { newMemoryInput = it },
+                            placeholder = { Text("e.g., I'm vegetarian, prefer concise replies") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactIconButton(
+                            icon = Icons.Default.Add,
+                            contentDescription = "Add memory",
+                            active = newMemoryInput.isNotBlank(),
+                            enabled = newMemoryInput.isNotBlank(),
+                            onClick = {
+                                viewModel.addUserMemory(newMemoryInput)
+                                newMemoryInput = ""
+                            },
+                            size = 34.dp,
+                            iconSize = 18.dp
+                        )
+                    }
+
+                    if (memories.isEmpty()) {
+                        Text(
+                            text = "No saved memories yet. Say \"Remember that...\" in chat or add one above.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        memories.forEach { mem ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = mem.content,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    CompactIconButton(
+                                        icon = Icons.Default.Close,
+                                        contentDescription = "Delete memory",
+                                        onClick = { viewModel.deleteUserMemory(mem.id) },
+                                        size = 24.dp,
+                                        iconSize = 13.dp
+                                    )
+                                }
+                            }
+                        }
+                        if (memories.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                CompactPill(
+                                    text = "Clear all (${memories.size})",
+                                    selected = false,
+                                    onClick = { viewModel.clearAllUserMemories() }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Reasoning / Thinking Mode

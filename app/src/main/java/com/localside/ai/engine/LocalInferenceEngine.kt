@@ -80,10 +80,13 @@ class LocalInferenceEngine(
     private var currentBackend: ActiveBackend? = null
     private var currentVisionEnabled: Boolean = false
     private var currentAudioEnabled: Boolean = false
+    private var currentRequestedVision: Boolean = false
+    private var currentRequestedAudio: Boolean = false
     private var currentRuntimeTuning: EngineRuntimeTuning = EngineRuntimeTuning()
-    private var currentSystemPrompt: String = DEFAULT_SYSTEM_PROMPT
+    private var currentBaseSystemPrompt: String = DEFAULT_SYSTEM_PROMPT
     private var currentSampling: SamplingParameters = SamplingParameters.BALANCED
-    private var currentToolSignature: String = ""
+    private var currentRequestedToolSignature: String = ""
+    private var currentSessionTag: String = ""
     private var learnedContextLimit: Int = 4096
 
     @Volatile
@@ -91,6 +94,15 @@ class LocalInferenceEngine(
 
     private val _state = MutableStateFlow(LoadedModelState())
     val state: StateFlow<LoadedModelState> = _state.asStateFlow()
+
+    /** Returns true if the engine already holds an active, live KV-cache for this exact chat session. */
+    fun isSessionWarm(sessionTag: String, modelPath: String?): Boolean {
+        return engine != null &&
+            conversation != null &&
+            sessionTag.isNotBlank() &&
+            currentSessionTag == sessionTag &&
+            (modelPath == null || currentModelPath == modelPath)
+    }
 
     suspend fun loadModel(
         modelId: String,
@@ -105,6 +117,8 @@ class LocalInferenceEngine(
         runtimeTuning: EngineRuntimeTuning = EngineRuntimeTuning(),
         tools: List<ToolProvider> = emptyList(),
         toolSignature: String = "",
+        sessionTag: String = "",
+        seedHistory: List<Pair<Boolean, String>> = emptyList(),
         forceReload: Boolean = false
     ): Result<ActiveBackend> = withContext(dispatcher) {
         mutex.withLock {
@@ -115,22 +129,45 @@ class LocalInferenceEngine(
                 return@withLock Result.failure(IllegalStateException(msg))
             }
 
-            // Reuse warm engine if same model, modality capabilities, and engine tuning match
+            val normalizedBasePrompt = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+
+            // Reuse warm engine if same model, requested capabilities, and runtime tuning match.
+            // Comparing against *requested* vision/audio prevents infinite reloads when a specific
+            // .litertlm bundle falls back to visionEnabled=false or audioEnabled=false.
             if (!forceReload &&
                 engine != null &&
                 currentModelPath == modelPath &&
                 currentBackend != null &&
-                currentRuntimeTuning == runtimeTuning
+                currentRuntimeTuning == runtimeTuning &&
+                (!supportsVision || currentRequestedVision) &&
+                (!supportsAudio || currentRequestedAudio)
             ) {
-                if ((!supportsVision || currentVisionEnabled) && (!supportsAudio || currentAudioEnabled)) {
-                    if (systemPrompt != currentSystemPrompt ||
-                        sampling != currentSampling ||
-                        toolSignature != currentToolSignature
-                    ) {
-                        recreateConversationLocked(systemPrompt, sampling, tools, toolSignature)
+                val sessionChanged = sessionTag.isNotBlank() && sessionTag != currentSessionTag
+                if (sessionChanged ||
+                    normalizedBasePrompt != currentBaseSystemPrompt ||
+                    sampling != currentSampling ||
+                    toolSignature != currentRequestedToolSignature
+                ) {
+                    val effectivePrompt = if (seedHistory.isNotEmpty()) {
+                        buildCompactedSystemPrompt(
+                            baseSystemPrompt = normalizedBasePrompt,
+                            recentTurns = seedHistory,
+                            maxTurns = 6,
+                            maxCharsPerTurn = 320
+                        )
+                    } else {
+                        normalizedBasePrompt
                     }
-                    return@withLock Result.success(currentBackend!!)
+                    recreateConversationLocked(
+                        baseSystemPrompt = normalizedBasePrompt,
+                        effectiveSystemPrompt = effectivePrompt,
+                        sampling = sampling,
+                        tools = tools,
+                        toolSignature = toolSignature,
+                        sessionTag = sessionTag
+                    )
                 }
+                return@withLock Result.success(currentBackend!!)
             }
 
             releaseLocked()
@@ -290,10 +327,19 @@ class LocalInferenceEngine(
                             created.initialize()
                             candidateEngine = created
 
-                            val safeSystemPrompt = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+                            val effectiveSystemPrompt = if (seedHistory.isNotEmpty()) {
+                                buildCompactedSystemPrompt(
+                                    baseSystemPrompt = normalizedBasePrompt,
+                                    recentTurns = seedHistory,
+                                    maxTurns = 6,
+                                    maxCharsPerTurn = 320
+                                )
+                            } else {
+                                normalizedBasePrompt
+                            }
                             val (conv, attachedToolCount) = createConversationSafe(
                                 activeEngine = created,
-                                safeSystemPrompt = safeSystemPrompt,
+                                safeSystemPrompt = effectiveSystemPrompt,
                                 sampling = sampling,
                                 tools = tools
                             )
@@ -306,10 +352,13 @@ class LocalInferenceEngine(
                             currentBackend = candidate
                             currentVisionEnabled = modality.visionActive
                             currentAudioEnabled = modality.audioActive
+                            currentRequestedVision = supportsVision
+                            currentRequestedAudio = supportsAudio
                             currentRuntimeTuning = runtimeTuning
-                            currentSystemPrompt = safeSystemPrompt
+                            currentBaseSystemPrompt = normalizedBasePrompt
                             currentSampling = sampling
-                            currentToolSignature = if (attachedToolCount > 0) toolSignature else ""
+                            currentRequestedToolSignature = toolSignature
+                            currentSessionTag = sessionTag
 
                             learnedContextLimit = when {
                                 maxTokens != null && maxTokens > 0 -> maxTokens
@@ -407,15 +456,24 @@ class LocalInferenceEngine(
         baseSystemPrompt: String = DEFAULT_SYSTEM_PROMPT,
         sampling: SamplingParameters = SamplingParameters.BALANCED,
         tools: List<ToolProvider> = emptyList(),
-        toolSignature: String = ""
+        toolSignature: String = "",
+        sessionTag: String = currentSessionTag
     ): Boolean = withContext(dispatcher) {
         mutex.withLock {
             if (engine == null) return@withLock false
+            val cleanBase = baseSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
             val memorySystemPrompt = buildCompactedSystemPrompt(
-                baseSystemPrompt = baseSystemPrompt,
+                baseSystemPrompt = cleanBase,
                 recentTurns = recentTurns
             )
-            recreateConversationLocked(memorySystemPrompt, sampling, tools, toolSignature)
+            recreateConversationLocked(
+                baseSystemPrompt = cleanBase,
+                effectiveSystemPrompt = memorySystemPrompt,
+                sampling = sampling,
+                tools = tools,
+                toolSignature = toolSignature,
+                sessionTag = sessionTag
+            )
             true
         }
     }
@@ -424,11 +482,22 @@ class LocalInferenceEngine(
         systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
         sampling: SamplingParameters = SamplingParameters.BALANCED,
         tools: List<ToolProvider> = emptyList(),
-        toolSignature: String = ""
+        toolSignature: String = "",
+        sessionTag: String = ""
     ) = withContext(dispatcher) {
         mutex.withLock {
             if (engine != null) {
-                recreateConversationLocked(systemPrompt, sampling, tools, toolSignature)
+                val cleanBase = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+                recreateConversationLocked(
+                    baseSystemPrompt = cleanBase,
+                    effectiveSystemPrompt = cleanBase,
+                    sampling = sampling,
+                    tools = tools,
+                    toolSignature = toolSignature,
+                    sessionTag = sessionTag
+                )
+            } else {
+                currentSessionTag = ""
             }
         }
     }
@@ -700,10 +769,12 @@ class LocalInferenceEngine(
     }
 
     private suspend fun recreateConversationLocked(
-        systemPrompt: String,
+        baseSystemPrompt: String,
+        effectiveSystemPrompt: String,
         sampling: SamplingParameters,
         tools: List<ToolProvider> = emptyList(),
-        toolSignature: String = ""
+        toolSignature: String = "",
+        sessionTag: String = currentSessionTag
     ) {
         waitForIdleLocked()
         conversation?.let { conv ->
@@ -711,18 +782,19 @@ class LocalInferenceEngine(
         }
         conversation = null
 
-        val safeSystemPrompt = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+        val safeEffectivePrompt = effectiveSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
         val activeEngine = engine ?: return
         val (freshConv, attachedToolCount) = createConversationSafe(
             activeEngine = activeEngine,
-            safeSystemPrompt = safeSystemPrompt,
+            safeSystemPrompt = safeEffectivePrompt,
             sampling = sampling,
             tools = tools
         )
         conversation = freshConv
-        currentSystemPrompt = safeSystemPrompt
+        currentBaseSystemPrompt = baseSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
         currentSampling = sampling
-        currentToolSignature = if (attachedToolCount > 0) toolSignature else ""
+        currentRequestedToolSignature = toolSignature
+        currentSessionTag = sessionTag
         val tokens = runCatching { freshConv.getTokenCount() }.getOrDefault(0)
         val backendLabel = currentBackend?.badgeLabel.orEmpty()
         _state.value = _state.value.copy(
@@ -758,7 +830,10 @@ class LocalInferenceEngine(
         currentBackend = null
         currentVisionEnabled = false
         currentAudioEnabled = false
-        currentToolSignature = ""
+        currentRequestedVision = false
+        currentRequestedAudio = false
+        currentRequestedToolSignature = ""
+        currentSessionTag = ""
         _state.value = LoadedModelState()
     }
 
