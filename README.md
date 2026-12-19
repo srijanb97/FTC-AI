@@ -1,52 +1,79 @@
 # FTC-AI — Offline On-Device LLM Toolkit for Android
 
-FTC-AI is an offline-first native Android app built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with non-Pixel Play Store phones** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
+**FTC-AI** is an offline-first native Android AI assistant built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with all Play Store Android devices** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
 
-## Highlights (`v1.2.1`)
+---
 
+## Core Capabilities (`v1.2.1`)
+
+- **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales FTC-Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
+- **FTC-Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
+- **Persistent In-Chat Memory & Local Memory Bank**: Warm KV-cache preservation across turns, SQLite conversation hydration across restarts/tab switches, multimodal recent-photo recall for follow-ups (*"translate it again"*), and a local cross-chat **Memory Bank** (say *"Remember that..."* or manage saved facts in Settings).
+- **Offline PDF & Document Reader (On-Device RAG)**: Attach `.pdf` (selectable text via Apache-2.0 `pdfbox-android` + scanned PDF fallback via Android `PdfRenderer` → Gemma 4 Vision), `.docx`, `.txt`, `.md`, `.csv`, `.json`, and code files from the `+` dropdown. Files stay attached across follow-up turns with offline BM25 page/section retrieval scaled to the active context window.
+- **Multimodal Vision & Native Multilingual Voice**: Camera capture & gallery images for **Gemma 4 Vision** (`ImageDecoder` with EXIF orientation & resizing), plus native in-app 16 kHz PCM WAV recording (`AudioRecord`) passed directly via `Content.AudioFile` + `audioBackend` so **Gemma 4** hears spoken native languages verbatim without Google Speech Services transliteration (auto-deleting temp WAVs after inference).
+- **Native MCP (Model Context Protocol) Support**: Streamable HTTP JSON-RPC 2.0 + SSE client (`McpClient`) with `initialize`, `Mcp-Session-Id`, `tools/list`, `tools/call`, Bearer auth, and 1-tap presets (**DeepWiki**, **Context7 Docs**), plus built-in **FTC-AI Device Tools** (`get_current_datetime`, `calculate_math`, `get_device_status`, `web_search`, and focused `fetch_webpage`). Master ON/OFF switch & server management live cleanly in **Settings → MCP Tools & Servers**.
+- **Clean Streaming Output & Collapsible Thinking**: Real-time markdown symbol stripping (`**`, `#`, `##`, `###`, `---`) into clean formatted prose & code blocks, plus a collapsible **Thinking** accordion separating reasoning traces (`<|channel>thought...<channel|>`, `<think>...</think>`) from the final answer.
+- **Resilient Background Model Downloads & Hugging Face Scanner**: `dataSync` Foreground Service (`ModelDownloadService`) with WakeLock, live notification progress + Pause action, HTTP `Range` resume/retry, curated Apache-2.0 catalog, local `.litertlm` import, and a Hugging Face repo `.litertlm` scanner.
+- **Side-by-Side Model Arena (`Compare`) & Offline Tools (`Tools`)**: Head-to-head local model benchmarking (TTFT, tok/s, Coding Mode, winner voting), everyday & Coding Studio presets, and Android Split-Screen / Share Sheet (`ACTION_SEND`) / Text-Selection (`ACTION_PROCESS_TEXT`) integration.
+- **Antigravity Typography, Neon Home & Onboarding**: Bundled **Google Sans Flex** & **Google Sans Code** (SIL OFL 1.1), pure-white light theme (`#FFFFFF`) & Antigravity obsidian dark theme (`#0A0C10`), animated Neon Neural Orb home screen & matching launcher icon, 4-screen swipeable **Welcome & Greener AI Tour**, and plain-English `?` **Settings Walkthrough**.
+
+---
+
+## Version History & Release Notes
+
+### `v1.2.1` (`versionCode 18` — 2026-12-19)
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**:
-  - Probes every `.litertlm` model's real `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand (chat history, attached PDFs, deep web search, thinking budget, multimodal vision/audio).
-  - Starts lean (`2K` on tight-RAM devices, `4K` on 8 GB+ phones) for fast load times, automatically expands upward (`4K → 8K → 16K`) on dynamic models before ever needing compaction, falls back down a safe KV ladder (`16K → 8K → 4K → 2K`) if GPU drivers hit memory limits, respects fixed AOT Google Tensor NPU graphs without breaking signatures, and proportionally scales FTC-Search & PDF grounding budgets (plus shows live `tokens/window↗` telemetry in the Chat header).
-- **FTC-Search (DonSeTch-Inspired Native Multi-Engine Search & Deep Reader)**:
-  - **Multi-Engine Parallel Fusion + BM25+ Reranker**: Zero-key default searches **DuckDuckGo HTML Lite** + **Bing RSS** in parallel and adds intent-aware indexes (**Wikivoyage + Wikipedia** for travel/food/history, **StackOverflow + GitHub** for coding/tech, and **BBC World / Al Jazeera / NPR / Google News** RSS for breaking news), merging & deduplicating via **Reciprocal Rank Fusion (RRF) + BM25+**. Optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys supported in Settings.
-  - **Structured HTML Block Extractor (`HtmlBlockExtractor`)**: Extracts section-labeled paragraphs, lists, HTML tables (`|`), `<pre><code>` blocks, and JSON-LD entities (`Restaurant`, `Museum`, `ItemList`, `FAQPage`, `HowTo`, `Recipe`), then picks the highest-signal query-focused passages via offline BM25+ so mobile LLMs read concrete facts instead of page intros.
-  - **Two-Tier Page Fetcher + Per-Host Learning & LRU Cache (`SearchHostMemory` + `WebViewPageRenderer`)**: Fast OkHttp Tier-1 extraction with a 20-minute LRU block cache, escalating ONLY legitimate JavaScript SPA shells (max 2 per search) to a sandboxed off-screen Android `WebView` renderer while strictly skipping CAPTCHAs, bot challenges, login walls, and paywalls with automatic host cooldown.
-  - **Built-in MCP Web Tools**: Upgrades `fetch_webpage` with focused section extraction (`focus` param) and adds `web_search` backed by FTC-Search.
-- **Cleaner Chat Query Box (MCP Toggle Moved to Settings)**: Moved the master **MCP Tools** ON/OFF toggle and server controls cleanly into **Settings → MCP Tools & Servers**, keeping the Chat composer ultra-minimalist and distraction-free.
-- **Fixed In-Chat Memory & Local Memory Bank**: Fixed warm-engine & tool-signature KV-cache resets so multi-turn conversations (and photo follow-ups like *"translate it again"*) stay intact; added automatic SQLite history hydration across restarts/tab switches plus a local cross-chat **Memory Bank** (say *"Remember that..."* or manage facts in Settings).
-- **Offline PDF & Document Reader (On-Device RAG)**: Attach `.pdf` (selectable text via Apache-2.0 `pdfbox-android` + scanned image-PDF fallback via Android `PdfRenderer` → Gemma 4 Vision), `.docx`, `.txt`, `.md`, `.csv`, `.json`, and code files from the `+` menu. Files stay attached for multi-turn follow-up questions with fast offline BM25 page/section retrieval.
-- **First-Launch Swipeable Welcome Tour**: 4-page swipeable onboarding modal welcoming new users to FTC-AI, explaining how private on-device AI works in plain language, highlighting its Greener AI energy/water savings, and gently asking for a review once they've used the app.
-- **Plain-English Settings Walkthrough (`?` Help Guide)**: Tap the `?` icon in Settings anytime for a clear, non-technical guide explaining what every setting is for and what changing it does, plus a button to replay the Welcome Tour.
-- **Resilient Background Model Downloads**: Powered by a `dataSync` Android **Foreground Service** (`ModelDownloadService`) with a partial WakeLock, live notification progress & Pause button, and automatic HTTP `Range` retry on transient socket drops so switching apps never breaks a download.
-- **Native Multilingual Voice Clips (No Google Speech Transliteration)**: Records temporary 16 kHz mono PCM WAV clips directly in-app (`AudioRecord`) with a live waveform & playback preview and passes raw audio natively to **Gemma 4** (`Content.AudioFile` + `audioBackend`) — preserving your exact native language for queries like *"Translate this sentence"* + spoken audio, then automatically deleting the temp file after inference.
-- **Minimalist `+` Composer Dropdown**: Consolidates Attach File, Voice Clip, Camera, Photo Gallery, and Deep Web Search cleanly under a single `+` button in the query box, with subtle active pills only for features currently turned ON.
-- **Antigravity Typography (Bundled Offline)**: Uses Google Antigravity's official **Google Sans Flex** variable font across all UI & chat prose and **Google Sans Code** (regular & italic) for inline code, fenced code blocks, and MCP tool names (bundled locally under SIL OFL 1.1).
-- **Animated Neon Home Screen & Matching Launcher Icon**: Theme-aware animated neon neural orb, shimmering FTC-AI wordmark, pulsing live status indicator, flowing neon-bordered starter query cards, and matching Neon Neural Orb adaptive launcher icon crafted for both Pure-White Light Mode and Antigravity Dark Mode.
-- **Offline Chat (`Chat`)**:
-  - Persistent SQLite conversation history, live hardware & token counter badge, and one-tap model switching.
-  - **Clean Live Streaming Output**: Strips raw markdown markers (`**`, `#`, `##`, `###`, `---`) in real time while streaming so responses read as clean formatted prose with bold/italic emphasis, crisp bullets, normal punctuation, and syntax-ready code blocks.
-  - **Collapsible Thinking Accordion**: Separates Gemma 4 / Qwen reasoning (`<|channel>thought...<channel|>`, `<think>...</think>`) into a collapsible card with an arrow toggle above the final output; Copy grabs only the clean final answer.
-  - **Automatic Sliding-Window Context Rollover**: Monitors KV-cache usage via `Conversation.getTokenCount()` and automatically rolls over into a fresh conversation seeded with compact recent memory (stripped of old thinking traces) whenever the context window fills up.
-- **Native MCP (Model Context Protocol) Support**:
-  - **Streamable HTTP JSON-RPC 2.0 + SSE Client** (`McpClient`) with `initialize` handshake, `Mcp-Session-Id` tracking, `tools/list` discovery, `tools/call` execution, optional Bearer auth, and 1-tap public presets (**DeepWiki**, **Context7 Docs**).
-  - **Built-in Offline FTC-AI Device Tools**: `get_current_datetime`, safe scientific `calculate_math`, `get_device_status` (battery/hardware/network), `web_search`, and focused `fetch_webpage`.
-  - Bridged directly into LiteRT-LM `0.21.0`'s native `OpenApiTool` / `ToolProvider` with live `"Calling MCP: ..."` indicators and master ON/OFF + server management in **Settings**.
-- **Multimodal Vision & Voice Input**:
-  - Camera photo capture (using Android `ImageDecoder` with automatic EXIF orientation + resizing) and gallery picker for **Gemma 4 Vision**.
-  - Native in-app 16 kHz WAV voice clip recording for **Gemma 4 Audio**.
-- **Opt-In Live Web & Breaking News Grounding**:
-  - Detects breaking/world/topic news queries and pulls live multi-outlet RSS feeds (**BBC World**, **Al Jazeera**, **NPR World**, **Google News**).
-  - Fetches and extracts clean readable article paragraphs in parallel for both news and general web searches (DuckDuckGo HTML Lite, Wikipedia, or custom SearXNG), capped to a mobile-friendly context budget with inline `[1]`, `[2]` source chips.
-- **Side-by-Side Model Arena (`Compare`)**: Compare two local models on the same prompt with live streaming, TTFT & tokens/sec telemetry, Coding Mode, and winner voting.
-- **Free Offline AI Tools & Coding Studio (`Tools`)**:
-  - Everyday tools (Summarize, Rewrite, Translate, Explain, Reply Draft) + Coding Studio (Generate, Debug, Explain, Refactor, Unit Tests) with fenced code cards and one-tap copy.
-  - Android **Split-Screen**, **Share Sheet (`ACTION_SEND`)**, and **Text-Selection Popup (`ACTION_PROCESS_TEXT`)** integration.
-- **Model Manager (`Models`)**:
-  - Background Foreground Service downloads with HTTP Range resume, true Pause (`Call.cancel()`), and Stop/Discard controls.
-  - Built-in Apache-2.0 `litert-community` catalog (Gemma 4 E2B Tensor G6/Universal, Gemma 4 E4B, Qwen 3 0.6B, Qwen 2.5 Coder 1.5B/3B, Qwen 2.5 1.5B).
-  - **Hugging Face Repo `.litertlm` Scanner** (paste any `owner/repo` or HF URL to discover & download compatible `.litertlm` files) + local file import.
-- **AI Efficacy Tuning (`Settings`)**: Thinking mode & token budget, system personas + custom instruction, sampling presets & Temperature/Top-K/Top-P sliders, Repetition Guard, Context Window, Max Output, Speculative Decoding, Activation Precision, and Web Search depth.
-- **Minimalist Design**: Pure-white light theme (`#FFFFFF`), Antigravity-style obsidian dark theme (`#0A0C10`), and compact icon-first controls.
+  - Reads real `ModelInfo.maxContextTokens()` and `isDynamicContext()` per `.litertlm` bundle and samples live Android free RAM (`DeviceHardwareProfile.sampleLiveMemory`).
+  - Plans workload-aware tiers (`2K`, `4K`, `8K`, `16K`) across Chat, Compare, and Tools based on chat history, attached PDFs, deep web search, thinking budget, and multimodal encoders.
+  - Added automatic runtime context expansion (`LocalInferenceEngine.expandContextWindowIfPossible`) to step up (`4K → 8K → 16K`) on dynamic models before falling back to sliding-window compaction, plus a safe GPU fallback token ladder (`16K → 8K → 4K → 2K → default`).
+  - Scaled FTC-Search grounding chars, PDF/document chunk selection (`DocumentAttachmentHelper`), and compaction retention proportionally to the active context window.
+  - Added live `tokens/window↗` indicator to the Chat top bar, labeled **Adaptive** mode in Settings, updated the `?` Settings Guide, and added 7 unit tests (`AdaptiveContextPlannerTest`).
+
+### `v1.2.0` (`versionCode 17` — 2026-12-19)
+- **FTC-Search (DonSeTch-Inspired Native Search & Page Reader)**:
+  - Upgraded `WebSearchClient` with parallel multi-engine fan-out (**DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS) fused with **Reciprocal Rank Fusion (RRF) + BM25+**.
+  - Added optional BYOK **Tavily** and **Brave Search** API key fields alongside SearXNG in Settings (zero-key local search works out of the box).
+  - Created `HtmlBlockExtractor` (DonSift-style section headings, lists, HTML tables, `<pre><code>`, JSON-LD entities + offline BM25+ query-focused passage selection and strict `JS_SHELL` vs `BLOCKED_OR_CHALLENGE` classification).
+  - Created `SearchHostMemory` (20-minute LRU block cache + per-host cooldown learning) and sandboxed off-screen `WebViewPageRenderer` strictly for legitimate SPA shells (capped at 2 per search; never bypasses CAPTCHAs, bot challenges, login walls, or paywalls).
+  - Upgraded built-in MCP `fetch_webpage` with `focus` passage extraction and added built-in `web_search` MCP tool.
+- **Cleaner Chat Query Box**: Moved the master **MCP Tools & Servers** toggle switch out of the Chat composer into **Settings** so the query box stays uncluttered.
+- Added 8 unit tests (`FtcSearchEngineTest`).
+
+### `v1.1.5` (`versionCode 16` — 2026-12-19)
+- **In-Chat Memory Fixes & Long-Term Memory Bank**:
+  - Fixed warm-engine and MCP tool-signature KV-cache resets in `LocalInferenceEngine` so multi-turn conversations stay intact.
+  - Added `sessionTag` + SQLite `seedHistory` hydration across restarts/tab switches and multimodal recent-photo recall (`MemoryHelper`) for follow-up questions like *"translate it again"*.
+  - Added local SQLite `user_memories` **Memory Bank** (`DB_VERSION = 3`) with automatic `"Remember that..."` capture and Settings management UI.
+- **Persistent Offline PDF & Document Reader**:
+  - Added `DocumentAttachmentHelper` supporting selectable PDFs (`pdfbox-android`), scanned image PDFs (`PdfRenderer` → Gemma 4 Vision), `.docx`, `.txt`, `.md`, `.csv`, `.json`, and code files.
+  - Kept attached files pinned across follow-up turns (`PendingDocumentBar`) with offline BM25 chunk/page retrieval.
+- **Deep Web Search Foundations**: Added conversational follow-up query rewriting (`rewriteQueryWithHistory`), aggregator filtering (Zomato, TripAdvisor, Yelp), Wikivoyage/Wikipedia guide enrichment, and JSON-LD + `<li>` extraction.
+
+### `v1.1.4` (`versionCode 15` — 2026-12-19)
+- **Resilient Background Model Downloads**: Added `ModelDownloadService` (`foregroundServiceType="dataSync"`, partial WakeLock, live progress notification + Pause action) and automatic HTTP `Range` retry so switching apps never interrupts downloads.
+- **Native Multilingual Voice Clips**: Added `AudioAttachmentHelper` & `VoiceClipRecorder` (16 kHz mono PCM WAV via `AudioRecord` + live waveform & playback) wired into LiteRT-LM `audioBackend` and `Content.AudioFile` — eliminating Google Speech Services English transliteration and auto-deleting temp WAVs after inference.
+- **Minimalist `+` Composer Dropdown**: Consolidated attachments, voice recording, camera, gallery, and web search under `ComposerPlusMenuButton` across Chat, Compare, and Tools.
+- **First-Launch Onboarding & Settings Help**: Added the 4-screen swipeable `OnboardingModal` (Welcome, Layman How-It-Works, Greener AI, Review Ask) and the plain-English `?` `SettingsWalkthroughSheet`.
+
+### `v1.1.3` (`versionCode 14` — 2026-12-19)
+- **Antigravity Typography**: Bundled Google Antigravity's official **Google Sans Flex** and **Google Sans Code** (regular & italic, SIL OFL 1.1) offline in `res/font/` and wired `AntigravityTypography` throughout the app.
+
+### `v1.1.2` (`versionCode 13` — 2026-12-19)
+- **Clean Live Streaming Output**: Stripped raw markdown formatting markers (`**`, `#`, `##`, `###`, `---`) in real time during token streaming and final rendering so replies read as clean prose with crisp formatting and code blocks.
+
+### `v1.1.1` (`versionCode 12` — 2026-12-19)
+- **Neon Neural Orb App Icon**: Updated the Android adaptive launcher icon to match the animated Neon Neural Orb design from the home screen.
+
+### `v1.1.0` (`versionCode 11` — 2026-12-19)
+- **Rebranded to FTC-AI**: Updated the app name to **FTC-AI** and introduced the theme-aware animated Neon Home Screen (`NeonHomeEmptyState` & `NeonNoModelsWelcomeCard`) with shimmering wordmark, neural orb, and animated starter query cards.
+
+### `v1.0.9` (Initial GitHub Release — 2026-12-18)
+- **Foundational On-Device LLM Suite**:
+  - Offline Chat, Side-by-Side Model Arena (`Compare`), Free AI Tools & Coding Studio (`Tools`), Model Manager (`Models`), and AI Efficacy Tuning (`Settings`).
+  - Google LiteRT-LM `0.21.0` + Google Tensor NPU `2.5.0` dispatch for Pixel 11 (Tensor G6) & Pixel 10 (Tensor G5) with automatic GPU → CPU fallback for all Play Store devices.
+  - Multimodal Vision input (Camera + Gallery via `ImageDecoder`, fixing image-stream & IME keyboard overlap bugs), Hugging Face `.litertlm` repo scanner (including unrestricted Gemma 4 repos), pause/stop download controls, pure-white light / Antigravity dark themes, collapsible Thinking accordion, automatic sliding-window context rollover, live breaking news RSS + article extraction, and initial Streamable HTTP MCP client + built-in device tools.
+
+---
 
 ## Hardware Acceleration Matrix
 
@@ -56,10 +83,19 @@ FTC-AI is an offline-first native Android app built with **Kotlin**, **Jetpack C
 | **Pixel 10 (Tensor G5)** | `*_Google_Tensor_G5.litertlm` | Dedicated **Google Tensor NPU** |
 | **All Play Store Phones** (Pixel & Non-Pixel) | Universal `.litertlm` | **GPU (OpenCL/Vulkan)** → **CPU (XNNPACK)** |
 
+---
+
+## Git Branching Workflow
+
+- **`main`**: Stable, tested releases pushed alongside versioned APK builds.
+- **`testing`**: Dedicated testing & pre-release branch for trying out new features, experimental tuning, and QA verification before merging into `main`.
+
+---
+
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (13 tests)
+# Run JVM unit tests (34 tests across Core, FTC-Search, Adaptive Context, Audio & Document RAG)
 ./gradlew testDebugUnitTest
 
 # Build debug APK
