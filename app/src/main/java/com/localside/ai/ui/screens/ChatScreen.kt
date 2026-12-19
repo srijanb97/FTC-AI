@@ -74,6 +74,8 @@ import com.localside.ai.ui.components.LocalImageThumbnail
 import com.localside.ai.ui.components.MarkdownCodeText
 import com.localside.ai.ui.components.McpQuickSheet
 import com.localside.ai.ui.components.ModelPickerBottomSheet
+import com.localside.ai.ui.components.NeonHomeEmptyState
+import com.localside.ai.ui.components.NeonNoModelsWelcomeCard
 import com.localside.ai.ui.components.PendingImageBar
 import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
@@ -194,13 +196,13 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                 .fillMaxWidth()
         ) {
             if (readyModels.isEmpty()) {
-                EmptyNoModelsCard(
+                NeonNoModelsWelcomeCard(
                     hardwareSummary = viewModel.hardwareProfile.shortHardwareSummary,
                     isTensor = viewModel.hardwareProfile.supportsTensorNpu,
                     onGoToModels = { viewModel.selectTab(AppTab.MODELS) }
                 )
             } else if (chatState.messages.isEmpty() && !chatState.isGenerating) {
-                StarterPromptsEmptyState(
+                NeonHomeEmptyState(
                     modelName = selectedModel?.spec?.name ?: "Local Model",
                     supportsVision = selectedModel?.spec?.supportsVision == true,
                     onPickPrompt = { prompt -> viewModel.sendChatMessage(prompt) }
@@ -639,99 +641,6 @@ private fun StreamingAssistantBubble(
                 )
             } else {
                 MarkdownCodeText(text = text, isStreaming = true)
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyNoModelsCard(
-    hardwareSummary: String,
-    isTensor: Boolean,
-    onGoToModels: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.widthIn(max = 420.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.Start
-            ) {
-                HardwareBadge(label = hardwareSummary, isTensorNpu = isTensor)
-                Text(
-                    text = "LocalSide AI",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Download an open-source Qwen or Gemma model to start offline chat, vision, voice, coding tools, and side-by-side comparisons.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(2.dp))
-                CompactPill(
-                    text = "Browse Models",
-                    selected = true,
-                    icon = Icons.Default.Download,
-                    onClick = onGoToModels
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StarterPromptsEmptyState(
-    modelName: String,
-    supportsVision: Boolean,
-    onPickPrompt: (String) -> Unit
-) {
-    val starters = remember {
-        listOf(
-            "Write a Kotlin coroutine debounce helper",
-            "Explain TCP vs QUIC in 4 concise bullets",
-            "Debug Python mutable default argument bug"
-        )
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = modelName,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = if (supportsVision) "Offline · Text + Vision" else "Offline · Local",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(14.dp))
-        Column(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            starters.forEach { prompt ->
-                CompactPill(
-                    text = prompt,
-                    onClick = { onPickPrompt(prompt) }
-                )
             }
         }
     }

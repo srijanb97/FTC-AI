@@ -700,7 +700,7 @@ class LocalInferenceEngine(
         private const val TAG = "LocalInferenceEngine"
         private const val TENSOR_DISPATCH_LIB = "libLiteRtDispatch_GoogleTensor.so"
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are LocalSide AI, a concise, accurate, on-device assistant. " +
+            "You are FTC-AI, a concise, accurate, on-device assistant. " +
                 "Format code clearly with fenced markdown blocks. When web search context is provided, cite sources using [1], [2], etc."
 
         private val CLOSED_THOUGHT_PATTERNS = listOf(

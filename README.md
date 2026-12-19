@@ -1,16 +1,17 @@
-# LocalSide AI — Offline On-Device LLM Toolkit for Android
+# FTC-AI — Offline On-Device LLM Toolkit for Android
 
-LocalSide AI is an offline-first native Android app built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with non-Pixel Play Store phones** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
+FTC-AI is an offline-first native Android app built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with non-Pixel Play Store phones** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
 
-## Highlights (`v1.0.9`)
+## Highlights (`v1.1.0`)
 
+- **Animated Neon Home Screen**: Theme-aware animated neon neural orb, shimmering FTC-AI wordmark, pulsing live status indicator, and flowing neon-bordered starter query cards crafted for both Pure-White Light Mode and Antigravity Dark Mode.
 - **Offline Chat (`Chat`)**:
   - Persistent SQLite conversation history, live hardware & token counter badge, and one-tap model switching.
   - **Collapsible Thinking Accordion**: Separates Gemma 4 / Qwen reasoning (`<|channel>thought...<channel|>`, `<think>...</think>`) into a collapsible card with an arrow toggle above the final output; Copy grabs only the clean final answer.
   - **Automatic Sliding-Window Context Rollover**: Monitors KV-cache usage via `Conversation.getTokenCount()` and automatically rolls over into a fresh conversation seeded with compact recent memory (stripped of old thinking traces) whenever the context window fills up.
 - **Native MCP (Model Context Protocol) Support**:
   - **Streamable HTTP JSON-RPC 2.0 + SSE Client** (`McpClient`) with `initialize` handshake, `Mcp-Session-Id` tracking, `tools/list` discovery, `tools/call` execution, optional Bearer auth, and 1-tap public presets (**DeepWiki**, **Context7 Docs**).
-  - **Built-in Offline LocalSide Device Tools**: `get_current_datetime`, safe scientific `calculate_math`, `get_device_status` (battery/hardware/network), and `fetch_webpage`.
+  - **Built-in Offline FTC-AI Device Tools**: `get_current_datetime`, safe scientific `calculate_math`, `get_device_status` (battery/hardware/network), and `fetch_webpage`.
   - Bridged directly into LiteRT-LM `0.21.0`'s native `OpenApiTool` / `ToolProvider` with live `"Calling MCP: ..."` indicators and compact management in both **Chat** and **Settings**.
 - **Multimodal Vision & Voice Input**:
   - Camera photo capture (using Android `ImageDecoder` with automatic EXIF orientation + resizing) and gallery picker for **Gemma 4 Vision**.

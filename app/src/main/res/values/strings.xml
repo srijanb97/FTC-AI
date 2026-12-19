@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">LocalSide AI</string>
-    <string name="share_action_label">Ask LocalSide AI</string>
-    <string name="process_text_label">LocalSide AI</string>
+    <string name="app_name">FTC-AI</string>
+    <string name="share_action_label">Ask FTC-AI</string>
+    <string name="process_text_label">FTC-AI</string>
 </resources>

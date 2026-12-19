@@ -45,7 +45,7 @@ class BuiltInDeviceMcpTools(
 
     fun serverConfig(enabled: Boolean = true): McpServerConfig = McpServerConfig(
         id = SERVER_ID,
-        name = "LocalSide Device Tools",
+        name = "FTC-AI Device Tools",
         url = "local://device",
         isBuiltIn = true,
         enabled = enabled,

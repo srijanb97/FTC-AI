@@ -115,8 +115,8 @@ class McpClient {
             add(
                 "clientInfo",
                 JsonObject().apply {
-                    addProperty("name", "LocalSide AI")
-                    addProperty("version", "1.0.9")
+                    addProperty("name", "FTC-AI")
+                    addProperty("version", "1.1.0")
                 }
             )
         }
@@ -164,7 +164,7 @@ class McpClient {
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
             .header("MCP-Protocol-Version", PROTOCOL_VERSION)
-            .header("User-Agent", "LocalSideAI-Android/1.0.9")
+            .header("User-Agent", "FTC-AI-Android/1.1.0")
 
         sessionIds[server.id]?.let { sid ->
             reqBuilder.header("Mcp-Session-Id", sid)
