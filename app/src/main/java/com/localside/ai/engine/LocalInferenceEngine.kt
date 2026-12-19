@@ -49,6 +49,11 @@ data class LoadedModelState(
     val isGenerating: Boolean = false,
     val conversationTokens: Int = 0,
     val estimatedContextLimit: Int = 4096,
+    val modelMaxContextTokens: Int = 4096,
+    val maxSafeContextTokens: Int = 4096,
+    val isAdaptiveContext: Boolean = true,
+    val canExpandContext: Boolean = false,
+    val contextReason: String = "Adaptive",
     val activeToolCount: Int = 0,
     val statusMessage: String? = null,
     val lastError: String? = null
@@ -57,9 +62,9 @@ data class LoadedModelState(
 /**
  * Owns LiteRT-LM Engine and Conversation strictly on a single background executor thread.
  * Supports Pixel Tensor NPU + GPU -> CPU fallback, Gemma 4 multimodal vision & native audio,
- * speculative decoding, custom context window, activation precision, thinking/reasoning budget,
- * repetition guards, dynamic MCP tool calling via OpenApiTool/ToolProvider, and automatic
- * sliding-window context rollover.
+ * speculative decoding, adaptive context window sizing & runtime expansion, activation precision,
+ * thinking/reasoning budget, repetition guards, dynamic MCP tool calling via OpenApiTool/ToolProvider,
+ * and automatic sliding-window context rollover.
  */
 class LocalInferenceEngine(
     context: Context,
@@ -77,6 +82,9 @@ class LocalInferenceEngine(
     private var currentModelId: String? = null
     private var currentModelPath: String? = null
     private var currentModelName: String? = null
+    private var currentIsTensorNpuModel: Boolean = false
+    private var currentCatalogContextTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT
+    private var currentBackendPreference: BackendPreference = BackendPreference.AUTO
     private var currentBackend: ActiveBackend? = null
     private var currentVisionEnabled: Boolean = false
     private var currentAudioEnabled: Boolean = false
@@ -87,7 +95,11 @@ class LocalInferenceEngine(
     private var currentSampling: SamplingParameters = SamplingParameters.BALANCED
     private var currentRequestedToolSignature: String = ""
     private var currentSessionTag: String = ""
-    private var learnedContextLimit: Int = 4096
+    private var learnedContextLimit: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT
+    private var currentModelCapTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT
+    private var currentMaxSafeContextTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT
+    private var currentIsDynamicContextModel: Boolean = false
+    private var currentContextReason: String = "Adaptive"
 
     @Volatile
     private var generating: Boolean = false
@@ -119,6 +131,9 @@ class LocalInferenceEngine(
         toolSignature: String = "",
         sessionTag: String = "",
         seedHistory: List<Pair<Boolean, String>> = emptyList(),
+        modelCatalogContextTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT,
+        contextDemand: ContextDemand = ContextDemand(),
+        explicitAdaptiveContextOverride: Int? = null,
         forceReload: Boolean = false
     ): Result<ActiveBackend> = withContext(dispatcher) {
         mutex.withLock {
@@ -131,10 +146,10 @@ class LocalInferenceEngine(
 
             val normalizedBasePrompt = systemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
 
-            // Reuse warm engine if same model, requested capabilities, and runtime tuning match.
-            // Comparing against *requested* vision/audio prevents infinite reloads when a specific
-            // .litertlm bundle falls back to visionEnabled=false or audioEnabled=false.
+            // Reuse warm engine if same model, requested capabilities, and runtime tuning match
+            // AND no explicit adaptive context tier upgrade is requested.
             if (!forceReload &&
+                explicitAdaptiveContextOverride == null &&
                 engine != null &&
                 currentModelPath == modelPath &&
                 currentBackend != null &&
@@ -148,12 +163,13 @@ class LocalInferenceEngine(
                     sampling != currentSampling ||
                     toolSignature != currentRequestedToolSignature
                 ) {
+                    val budgets = AdaptiveContextPlanner.groundingBudgetsFor(learnedContextLimit)
                     val effectivePrompt = if (seedHistory.isNotEmpty()) {
                         buildCompactedSystemPrompt(
                             baseSystemPrompt = normalizedBasePrompt,
                             recentTurns = seedHistory,
-                            maxTurns = 6,
-                            maxCharsPerTurn = 320
+                            maxTurns = budgets.compactMaxTurns,
+                            maxCharsPerTurn = budgets.compactMaxCharsPerTurn
                         )
                     } else {
                         normalizedBasePrompt
@@ -192,25 +208,68 @@ class LocalInferenceEngine(
                 modelName = modelName,
                 modelPath = modelPath,
                 isLoading = true,
-                statusMessage = "Loading $modelName..."
+                statusMessage = if (explicitAdaptiveContextOverride != null) {
+                    "Expanding context to ${AdaptiveContextPlanner.formatK(explicitAdaptiveContextOverride)}..."
+                } else {
+                    "Loading $modelName..."
+                }
             )
 
-            // Probe actual modalities & audio backends from the .litertlm bundle header
+            // Probe actual modalities, audio backends, maxContextTokens, and dynamic context support
             var probedHasAudio: Boolean? = null
             var probedAudioBackends: List<BackendType> = emptyList()
+            var probedMaxContext: Int? = null
+            var probedDynamicContext: Boolean? = null
             runCatching {
                 ModelInfo.from(modelPath).use { info ->
                     probedHasAudio = info.inputModalities().audio
                     if (probedHasAudio == true) {
                         probedAudioBackends = info.supportedBackends(Modality.AUDIO)
                     }
+                    val reportedMax = info.maxContextTokens()
+                    if (reportedMax >= 512) {
+                        probedMaxContext = reportedMax
+                    }
+                    probedDynamicContext = info.isDynamicContext()
                 }
             }.onFailure { err ->
                 Log.d(TAG, "ModelInfo probe skipped for $modelName: ${err.message}")
             }
             val effectiveSupportsAudio = probedHasAudio ?: supportsAudio
+            val modelCapTokens = (probedMaxContext ?: modelCatalogContextTokens)
+                .coerceAtLeast(AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT)
+            val isDynamicModel = probedDynamicContext ?: !isTensorNpuModel
 
-            val requestedMaxTokens = runtimeTuning.maxContextTokens.takeIf { it > 0 && !isTensorNpuModel }
+            // Sample live device RAM and plan adaptive (or manual) context window size
+            val liveMemory = DeviceHardwareProfile.sampleLiveMemory(appContext)
+            val initialPlan = AdaptiveContextPlanner.planInitialWindow(
+                userMaxContextTokens = runtimeTuning.maxContextTokens,
+                isTensorNpuModel = isTensorNpuModel,
+                modelCapTokens = modelCapTokens,
+                isDynamicContextModel = isDynamicModel,
+                modelSizeBytes = file.length(),
+                memory = liveMemory,
+                demand = contextDemand,
+                multimodalActive = supportsVision || effectiveSupportsAudio
+            )
+            val contextPlan = if (explicitAdaptiveContextOverride != null && initialPlan.passMaxNumTokensToEngine) {
+                val upgraded = explicitAdaptiveContextOverride.coerceIn(2048, initialPlan.maxSafeTokens)
+                initialPlan.copy(
+                    targetTokens = upgraded,
+                    canExpandAtRuntime = initialPlan.isAdaptive && upgraded < initialPlan.maxSafeTokens,
+                    reason = "Adaptive ${AdaptiveContextPlanner.formatK(upgraded)} (expanded)"
+                )
+            } else {
+                initialPlan
+            }
+
+            Log.i(
+                TAG,
+                "Context plan for $modelName: target=${contextPlan.targetTokens}, maxSafe=${contextPlan.maxSafeTokens}, " +
+                    "modelCap=${contextPlan.modelCapTokens}, dynamic=$isDynamicModel, availRam=${String.format(java.util.Locale.US, "%.2f", liveMemory.availableRamGb)}GB, " +
+                    "reason=${contextPlan.reason}"
+            )
+
             val requestedSpeculative = when (runtimeTuning.speculative) {
                 SpeculativePreference.OFF -> null
                 SpeculativePreference.ADAPTIVE -> SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
@@ -236,8 +295,10 @@ class LocalInferenceEngine(
 
                 // For AOT Tensor NPU bundles, prefer clean default runtime options first so unsupported
                 // GPU/CPU tuning flags don't trigger unnecessary retries or failures.
+                // For dynamic GPU/CPU models, build a graceful step-down KV token ladder so an OOM or
+                // GPU driver limit automatically drops e.g. 16K -> 8K -> 4K -> default.
                 val tuningPasses: List<Triple<Int?, SpeculativeDecodingConfig?, ActivationDataType?>> =
-                    if (candidate == ActiveBackend.TENSOR_NPU) {
+                    if (candidate == ActiveBackend.TENSOR_NPU || !contextPlan.passMaxNumTokensToEngine) {
                         buildList {
                             if (runtimeTuning.speculative == SpeculativePreference.ON) {
                                 add(Triple(null, requestedSpeculative, null))
@@ -245,12 +306,19 @@ class LocalInferenceEngine(
                             add(Triple(null, null, null))
                         }
                     } else {
+                        val tokenLadder = AdaptiveContextPlanner.buildFallbackTokenLadder(contextPlan.targetTokens)
                         buildList {
-                            add(Triple(requestedMaxTokens, requestedSpeculative, requestedPrecision))
-                            if (requestedMaxTokens != null || requestedSpeculative != null || requestedPrecision != null) {
-                                add(Triple(null, null, null))
+                            tokenLadder.forEachIndexed { idx, tokTarget ->
+                                if (idx == 0) {
+                                    add(Triple(tokTarget, requestedSpeculative, requestedPrecision))
+                                    if (requestedSpeculative != null || requestedPrecision != null) {
+                                        add(Triple(tokTarget, null, null))
+                                    }
+                                } else {
+                                    add(Triple(tokTarget, null, null))
+                                }
                             }
-                        }
+                        }.distinct()
                     }
 
                 val preferredAudioBackend: Backend? = if (effectiveSupportsAudio) {
@@ -303,9 +371,11 @@ class LocalInferenceEngine(
                     for ((maxTokens, specConfig, actType) in tuningPasses) {
                         var candidateEngine: Engine? = null
                         try {
+                            val displayCtx = maxTokens ?: contextPlan.targetTokens
                             _state.value = _state.value.copy(
                                 statusMessage = buildString {
                                     append("Initializing $modelName on ${candidate.badgeLabel}")
+                                    append(" · ${AdaptiveContextPlanner.formatK(displayCtx)}")
                                     if (modality.visionActive) append(" · Vision")
                                     if (modality.audioActive) append(" · Audio")
                                     append("...")
@@ -327,12 +397,18 @@ class LocalInferenceEngine(
                             created.initialize()
                             candidateEngine = created
 
+                            val resolvedLimit = when {
+                                maxTokens != null && maxTokens > 0 -> maxTokens
+                                candidate == ActiveBackend.TENSOR_NPU -> modelCapTokens
+                                else -> minOf(modelCapTokens, contextPlan.targetTokens)
+                            }
+                            val budgets = AdaptiveContextPlanner.groundingBudgetsFor(resolvedLimit)
                             val effectiveSystemPrompt = if (seedHistory.isNotEmpty()) {
                                 buildCompactedSystemPrompt(
                                     baseSystemPrompt = normalizedBasePrompt,
                                     recentTurns = seedHistory,
-                                    maxTurns = 6,
-                                    maxCharsPerTurn = 320
+                                    maxTurns = budgets.compactMaxTurns,
+                                    maxCharsPerTurn = budgets.compactMaxCharsPerTurn
                                 )
                             } else {
                                 normalizedBasePrompt
@@ -349,6 +425,9 @@ class LocalInferenceEngine(
                             currentModelId = modelId
                             currentModelPath = modelPath
                             currentModelName = modelName
+                            currentIsTensorNpuModel = isTensorNpuModel
+                            currentCatalogContextTokens = modelCatalogContextTokens
+                            currentBackendPreference = backendPreference
                             currentBackend = candidate
                             currentVisionEnabled = modality.visionActive
                             currentAudioEnabled = modality.audioActive
@@ -360,11 +439,26 @@ class LocalInferenceEngine(
                             currentRequestedToolSignature = toolSignature
                             currentSessionTag = sessionTag
 
-                            learnedContextLimit = when {
-                                maxTokens != null && maxTokens > 0 -> maxTokens
-                                candidate == ActiveBackend.TENSOR_NPU -> 4096
-                                else -> 4096
+                            learnedContextLimit = resolvedLimit
+                            currentModelCapTokens = modelCapTokens
+                            currentMaxSafeContextTokens = contextPlan.maxSafeTokens
+                            currentIsDynamicContextModel = isDynamicModel && candidate != ActiveBackend.TENSOR_NPU
+                            // If a larger target stepped down on fallback, cap maxSafe so we don't retry a failing tier
+                            val effectiveMaxSafe = if (maxTokens != null && maxTokens < contextPlan.targetTokens) {
+                                maxTokens
+                            } else {
+                                contextPlan.maxSafeTokens
                             }
+                            currentMaxSafeContextTokens = effectiveMaxSafe
+                            val canExpand = contextPlan.isAdaptive &&
+                                currentIsDynamicContextModel &&
+                                learnedContextLimit < currentMaxSafeContextTokens
+                            currentContextReason = if (maxTokens != null && maxTokens < contextPlan.targetTokens) {
+                                "Adaptive ${AdaptiveContextPlanner.formatK(learnedContextLimit)} (RAM-fitted)"
+                            } else {
+                                contextPlan.reason
+                            }
+
                             val initialTokens = runCatching { conv.getTokenCount() }.getOrDefault(0)
 
                             _state.value = LoadedModelState(
@@ -378,9 +472,15 @@ class LocalInferenceEngine(
                                 isGenerating = false,
                                 conversationTokens = initialTokens,
                                 estimatedContextLimit = learnedContextLimit,
+                                modelMaxContextTokens = currentModelCapTokens,
+                                maxSafeContextTokens = currentMaxSafeContextTokens,
+                                isAdaptiveContext = contextPlan.isAdaptive,
+                                canExpandContext = canExpand,
+                                contextReason = currentContextReason,
                                 activeToolCount = attachedToolCount,
                                 statusMessage = buildString {
                                     append("Ready on ${candidate.badgeLabel}")
+                                    append(" · ${AdaptiveContextPlanner.formatK(learnedContextLimit)}")
                                     if (modality.visionActive) append(" · Vision")
                                     if (modality.audioActive) append(" · Audio")
                                     if (attachedToolCount > 0) append(" · $attachedToolCount MCP")
@@ -388,13 +488,13 @@ class LocalInferenceEngine(
                             )
                             Log.i(
                                 TAG,
-                                "Loaded $modelName on ${candidate.badgeLabel} (vision=${modality.visionActive}, audio=${modality.audioActive}, mcpTools=$attachedToolCount)"
+                                "Loaded $modelName on ${candidate.badgeLabel} (ctx=$learnedContextLimit/${currentMaxSafeContextTokens}, vision=${modality.visionActive}, audio=${modality.audioActive}, mcpTools=$attachedToolCount)"
                             )
                             return@withLock Result.success(candidate)
                         } catch (e: Throwable) {
                             Log.w(
                                 TAG,
-                                "Init failed for $modelName on ${candidate.badgeLabel} (vision=${modality.visionActive}, audio=${modality.audioActive}): ${e.message}",
+                                "Init failed for $modelName on ${candidate.badgeLabel} (ctx=${maxTokens ?: "default"}, vision=${modality.visionActive}, audio=${modality.audioActive}): ${e.message}",
                                 e
                             )
                             lastFailure = e
@@ -429,6 +529,95 @@ class LocalInferenceEngine(
         }
     }
 
+    /**
+     * Attempts to expand the active engine's context window to the next safe tier (e.g., 4K -> 8K -> 16K)
+     * before falling back to sliding-window compaction. Re-checks live free RAM so expansion is always
+     * OOM-safe. Returns the newly active context limit in tokens, or `null` if expansion is unavailable.
+     */
+    suspend fun expandContextWindowIfPossible(
+        projectedUsedTokens: Int,
+        recentTurns: List<Pair<Boolean, String>>,
+        baseSystemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+        sampling: SamplingParameters = SamplingParameters.BALANCED,
+        tools: List<ToolProvider> = emptyList(),
+        toolSignature: String = "",
+        sessionTag: String = currentSessionTag
+    ): Int? {
+        data class ExpansionSnapshot(
+            val modelId: String,
+            val modelName: String,
+            val modelPath: String,
+            val isNpu: Boolean,
+            val vision: Boolean,
+            val audio: Boolean,
+            val backendPref: BackendPreference,
+            val runtimeTuning: EngineRuntimeTuning,
+            val catalogCtx: Int,
+            val nextTier: Int
+        )
+
+        val snapshot = withContext(dispatcher) {
+            mutex.withLock {
+                val path = currentModelPath ?: return@withLock null
+                val modelId = currentModelId ?: return@withLock null
+                val modelName = currentModelName ?: return@withLock null
+                val liveMemory = DeviceHardwareProfile.sampleLiveMemory(appContext)
+                val liveMaxSafe = AdaptiveContextPlanner.computeMaxSafeTokens(
+                    memory = liveMemory,
+                    modelSizeBytes = File(path).length(),
+                    modelCapTokens = currentModelCapTokens,
+                    multimodalActive = currentVisionEnabled || currentAudioEnabled
+                ).coerceAtMost(currentMaxSafeContextTokens)
+
+                val candidateNext = AdaptiveContextPlanner.planRuntimeExpansion(
+                    currentLimitTokens = learnedContextLimit,
+                    projectedUsedTokens = projectedUsedTokens,
+                    maxSafeTokens = liveMaxSafe,
+                    isAdaptiveMode = currentRuntimeTuning.maxContextTokens == 0,
+                    canResizeEngine = currentIsDynamicContextModel
+                ) ?: return@withLock null
+
+                ExpansionSnapshot(
+                    modelId = modelId,
+                    modelName = modelName,
+                    modelPath = path,
+                    isNpu = currentIsTensorNpuModel,
+                    vision = currentRequestedVision,
+                    audio = currentRequestedAudio,
+                    backendPref = currentBackendPreference,
+                    runtimeTuning = currentRuntimeTuning,
+                    catalogCtx = currentCatalogContextTokens,
+                    nextTier = candidateNext
+                )
+            }
+        } ?: return null
+
+        val reloadRes = loadModel(
+            modelId = snapshot.modelId,
+            modelName = snapshot.modelName,
+            modelPath = snapshot.modelPath,
+            isTensorNpuModel = snapshot.isNpu,
+            supportsVision = snapshot.vision,
+            supportsAudio = snapshot.audio,
+            backendPreference = snapshot.backendPref,
+            systemPrompt = baseSystemPrompt,
+            sampling = sampling,
+            runtimeTuning = snapshot.runtimeTuning,
+            tools = tools,
+            toolSignature = toolSignature,
+            sessionTag = sessionTag,
+            seedHistory = recentTurns,
+            modelCatalogContextTokens = snapshot.catalogCtx,
+            explicitAdaptiveContextOverride = snapshot.nextTier,
+            forceReload = true
+        )
+        return if (reloadRes.isSuccess && _state.value.estimatedContextLimit > 0) {
+            _state.value.estimatedContextLimit
+        } else {
+            null
+        }
+    }
+
     suspend fun getCurrentTokenCount(): Int = withContext(dispatcher) {
         mutex.withLock {
             val count = runCatching { conversation?.getTokenCount() ?: 0 }.getOrDefault(0)
@@ -441,7 +630,10 @@ class LocalInferenceEngine(
         mutex.withLock {
             if (observedFullAtTokens in 512..learnedContextLimit) {
                 learnedContextLimit = observedFullAtTokens
-                _state.value = _state.value.copy(estimatedContextLimit = learnedContextLimit)
+                _state.value = _state.value.copy(
+                    estimatedContextLimit = learnedContextLimit,
+                    canExpandContext = false
+                )
             }
         }
     }
@@ -449,7 +641,7 @@ class LocalInferenceEngine(
     /**
      * Instantly rolls over the KV cache into a fresh Conversation (<50 ms, keeping model weights
      * warm in RAM/TPU) seeded with a compact rolling memory of recent exchanges (stripped of
-     * internal thinking traces).
+     * internal thinking traces), scaled to the active context window size.
      */
     suspend fun compactConversation(
         recentTurns: List<Pair<Boolean, String>>,
@@ -462,9 +654,12 @@ class LocalInferenceEngine(
         mutex.withLock {
             if (engine == null) return@withLock false
             val cleanBase = baseSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+            val budgets = AdaptiveContextPlanner.groundingBudgetsFor(learnedContextLimit)
             val memorySystemPrompt = buildCompactedSystemPrompt(
                 baseSystemPrompt = cleanBase,
-                recentTurns = recentTurns
+                recentTurns = recentTurns,
+                maxTurns = budgets.compactMaxTurns,
+                maxCharsPerTurn = budgets.compactMaxCharsPerTurn
             )
             recreateConversationLocked(
                 baseSystemPrompt = cleanBase,

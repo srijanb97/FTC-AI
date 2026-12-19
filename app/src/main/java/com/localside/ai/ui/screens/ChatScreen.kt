@@ -161,7 +161,11 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             ?: engineState.activeBackend?.badgeLabel
                             ?: viewModel.hardwareProfile.shortHardwareSummary
                         val subtitle = if (engineState.conversationTokens > 0 && !engineState.isLoading) {
-                            "$baseSubtitle · ${engineState.conversationTokens} tok"
+                            val limitLabel = com.localside.ai.engine.AdaptiveContextPlanner.formatK(
+                                engineState.estimatedContextLimit
+                            )
+                            val modeTag = if (engineState.canExpandContext) "↗" else ""
+                            "$baseSubtitle · ${engineState.conversationTokens}/$limitLabel$modeTag"
                         } else {
                             baseSubtitle
                         }

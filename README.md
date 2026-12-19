@@ -2,8 +2,11 @@
 
 FTC-AI is an offline-first native Android app built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Google LiteRT-LM (`0.21.0`)**. It downloads open-source models like **Gemma 4** and **Qwen 3 / Qwen 2.5 Coder** directly to device storage and runs them privately on-device — leveraging **Google Tensor G6 / G5 TPU/NPU acceleration on Pixel 11 / Pixel 10** (~40–45 tok/s on Gemma 4 E2B Tensor G6) while staying **100% compatible with non-Pixel Play Store phones** via automatic GPU (OpenCL/Vulkan) → CPU (XNNPACK) fallback.
 
-## Highlights (`v1.2.0`)
+## Highlights (`v1.2.1`)
 
+- **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**:
+  - Probes every `.litertlm` model's real `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand (chat history, attached PDFs, deep web search, thinking budget, multimodal vision/audio).
+  - Starts lean (`2K` on tight-RAM devices, `4K` on 8 GB+ phones) for fast load times, automatically expands upward (`4K → 8K → 16K`) on dynamic models before ever needing compaction, falls back down a safe KV ladder (`16K → 8K → 4K → 2K`) if GPU drivers hit memory limits, respects fixed AOT Google Tensor NPU graphs without breaking signatures, and proportionally scales FTC-Search & PDF grounding budgets (plus shows live `tokens/window↗` telemetry in the Chat header).
 - **FTC-Search (DonSeTch-Inspired Native Multi-Engine Search & Deep Reader)**:
   - **Multi-Engine Parallel Fusion + BM25+ Reranker**: Zero-key default searches **DuckDuckGo HTML Lite** + **Bing RSS** in parallel and adds intent-aware indexes (**Wikivoyage + Wikipedia** for travel/food/history, **StackOverflow + GitHub** for coding/tech, and **BBC World / Al Jazeera / NPR / Google News** RSS for breaking news), merging & deduplicating via **Reciprocal Rank Fusion (RRF) + BM25+**. Optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys supported in Settings.
   - **Structured HTML Block Extractor (`HtmlBlockExtractor`)**: Extracts section-labeled paragraphs, lists, HTML tables (`|`), `<pre><code>` blocks, and JSON-LD entities (`Restaurant`, `Museum`, `ItemList`, `FAQPage`, `HowTo`, `Recipe`), then picks the highest-signal query-focused passages via offline BM25+ so mobile LLMs read concrete facts instead of page intros.

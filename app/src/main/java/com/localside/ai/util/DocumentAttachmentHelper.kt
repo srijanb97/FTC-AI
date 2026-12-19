@@ -473,13 +473,19 @@ object DocumentAttachmentHelper {
         val isOverview = OVERVIEW_INTENT_REGEX.containsMatchIn(query)
         val queryTokens = tokenize(query)
 
+        val maxChunks = (maxTotalChars / 900).coerceIn(2, 10)
+
         if ((isOverview || queryTokens.isEmpty()) && requestedPages.isEmpty()) {
-            // Balanced coverage: first chunk, middle chunk(s), and final chunk
+            // Balanced coverage: first chunk, evenly spaced middle chunks, and final chunk
             val indices = linkedSetOf(0)
-            if (chunks.size >= 4) indices += chunks.size / 3
-            if (chunks.size >= 3) indices += (chunks.size * 2) / 3
+            if (chunks.size > 2 && maxChunks > 2) {
+                val interiorSlots = (maxChunks - 2).coerceAtMost(chunks.size - 2)
+                for (slot in 1..interiorSlots) {
+                    indices += (chunks.size * slot) / (interiorSlots + 1)
+                }
+            }
             if (chunks.size >= 2) indices += chunks.lastIndex
-            return indices.map { chunks[it] }.take(4)
+            return indices.map { chunks[it] }.take(maxChunks)
         }
 
         // Compute inverse document frequency for query tokens
@@ -509,11 +515,11 @@ object DocumentAttachmentHelper {
 
         val top = scored
             .sortedByDescending { it.third }
-            .take(4)
+            .take(maxChunks)
             .sortedBy { it.first } // preserve natural document order
             .map { it.second }
 
-        return if (top.isEmpty()) chunks.take(3) else top
+        return if (top.isEmpty()) chunks.take(maxChunks.coerceAtMost(3)) else top
     }
 
     private fun tokenize(text: String): List<String> {

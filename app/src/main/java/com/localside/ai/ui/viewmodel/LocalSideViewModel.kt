@@ -15,7 +15,9 @@ import com.localside.ai.data.MemoryHelper
 import com.localside.ai.data.ModelEntry
 import com.localside.ai.data.UserMemoryEntity
 import com.localside.ai.engine.ActiveBackend
+import com.localside.ai.engine.AdaptiveContextPlanner
 import com.localside.ai.engine.BackendPreference
+import com.localside.ai.engine.ContextDemand
 import com.localside.ai.engine.DeviceHardwareProfile
 import com.localside.ai.engine.InferenceMetrics
 import com.localside.ai.engine.LoadedModelState
@@ -364,7 +366,11 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         settingsStore.update { it.copy(maxContextTokens = tokens) }
         viewModelScope.launch {
             engine.unload()
-            _snackbarMessage.value = if (tokens == 0) "Context window set to Auto" else "Context window set to ${tokens / 1024}K"
+            _snackbarMessage.value = if (tokens == 0) {
+                "Context window set to Adaptive (auto-scales to task & RAM)"
+            } else {
+                "Context window set to ${tokens / 1024}K"
+            }
         }
     }
 
@@ -732,19 +738,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
 
-                // 1. Document context (if a PDF/doc is attached)
-                val promptWithDoc = if (attachedDoc != null) {
-                    DocumentAttachmentHelper.buildDocumentGroundedPrompt(
-                        userQuery = prompt,
-                        doc = attachedDoc
-                    )
-                } else {
-                    prompt
-                }
-
-                // 2. Deep Web Search (with conversational follow-up query rewriting!)
+                // 1. Deep Web Search (with conversational follow-up query rewriting!)
                 var foundSources: List<WebSource> = emptyList()
-                val finalPrompt = if (useWebSearch) {
+                if (useWebSearch) {
                     val searchRes = webSearchClient.search(
                         query = prompt,
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
@@ -774,9 +770,6 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                             it.copy(searchStatus = "Web search skipped (${err.message}); answering offline...")
                         }
                     }
-                    WebSearchClient.buildGroundedPrompt(promptWithDoc, foundSources)
-                } else {
-                    promptWithDoc
                 }
 
                 val (mcpToolSig, mcpToolProviders) = if (currentSettings.mcpEnabled) {
@@ -790,6 +783,21 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 val sessionTag = "chat_$sessionId"
                 val wasSessionWarmBeforeLoad = engine.isSessionWarm(sessionTag, model.localPath)
                 val systemPromptWithMemory = resolvedSystemPromptWithMemory(currentSettings)
+                val genTuning = currentSettings.toGenerationTuning()
+
+                val contextDemand = ContextDemand(
+                    historyChars = priorHistory.sumOf { it.second.length },
+                    promptChars = prompt.length,
+                    hasDocument = attachedDoc != null,
+                    documentTotalChars = attachedDoc?.totalChars ?: 0,
+                    hasWebSearch = foundSources.isNotEmpty(),
+                    imageCount = (if (imagePath != null) 1 else 0) +
+                        (if (attachedDoc?.isScannedPdf == true) attachedDoc.renderedPageImagePaths.size else 0),
+                    audioCount = if (audioPath != null) 1 else 0,
+                    thinkingEnabled = genTuning.thinkingEnabled,
+                    thinkingBudget = genTuning.thinkingBudget,
+                    mcpToolCount = mcpToolProviders.size
+                )
 
                 val loadResult = engine.loadModel(
                     modelId = model.spec.id,
@@ -805,7 +813,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     tools = mcpToolProviders,
                     toolSignature = mcpToolSig,
                     sessionTag = sessionTag,
-                    seedHistory = priorHistory
+                    seedHistory = priorHistory,
+                    modelCatalogContextTokens = model.spec.contextTokens,
+                    contextDemand = contextDemand
                 )
 
                 if (loadResult.isFailure) {
@@ -845,26 +855,73 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 val audios = listOfNotNull(audioPath)
-                val genTuning = currentSettings.toGenerationTuning()
 
-                // Proactive sliding-window rollover if KV cache is approaching capacity
+                // Scale document & web grounding budgets to the active (adaptive) context window
+                fun buildTurnPromptForContext(limitTokens: Int): String {
+                    val budgets = AdaptiveContextPlanner.groundingBudgetsFor(limitTokens)
+                    val withDoc = if (attachedDoc != null) {
+                        DocumentAttachmentHelper.buildDocumentGroundedPrompt(
+                            userQuery = prompt,
+                            doc = attachedDoc,
+                            maxTotalChars = budgets.maxDocumentChars
+                        )
+                    } else {
+                        prompt
+                    }
+                    return if (foundSources.isNotEmpty()) {
+                        WebSearchClient.buildGroundedPrompt(
+                            userPrompt = withDoc,
+                            sources = foundSources,
+                            maxTotalContextChars = budgets.maxWebGroundingChars
+                        )
+                    } else {
+                        withDoc
+                    }
+                }
+
+                var contextLimit = engineState.value.estimatedContextLimit.coerceAtLeast(1024)
+                var finalPrompt = buildTurnPromptForContext(contextLimit)
+
+                // Proactive adaptive context expansion (4K -> 8K -> 16K) or sliding-window rollover
                 val currentTokens = engine.getCurrentTokenCount()
-                val contextLimit = engineState.value.estimatedContextLimit.coerceAtLeast(1024)
+                val activeBudgets = AdaptiveContextPlanner.groundingBudgetsFor(contextLimit)
                 val incomingEstimate = (finalPrompt.length / 3) + 128 +
                     (if (images.isNotEmpty()) 320 * images.size else 0) +
                     (if (audios.isNotEmpty()) 400 else 0) +
                     (if (genTuning.thinkingEnabled) genTuning.thinkingBudget.coerceAtMost(512) else 0)
 
-                if (currentTokens > 0 && currentTokens + incomingEstimate > (contextLimit * 0.78).toInt()) {
-                    _chatState.update { it.copy(searchStatus = "Context full · refreshing memory...") }
-                    engine.compactConversation(
-                        recentTurns = priorHistory,
-                        baseSystemPrompt = systemPromptWithMemory,
-                        sampling = currentChatSampling(),
-                        tools = mcpToolProviders,
-                        toolSignature = mcpToolSig,
-                        sessionTag = sessionTag
-                    )
+                val projectedTokens = currentTokens + incomingEstimate
+                if (currentTokens > 0 && projectedTokens > (contextLimit * activeBudgets.compactionTriggerRatio).toInt()) {
+                    var expanded = false
+                    if (engineState.value.canExpandContext) {
+                        _chatState.update { it.copy(searchStatus = "Expanding adaptive context window...") }
+                        val newLimit = engine.expandContextWindowIfPossible(
+                            projectedUsedTokens = projectedTokens,
+                            recentTurns = priorHistory,
+                            baseSystemPrompt = systemPromptWithMemory,
+                            sampling = currentChatSampling(),
+                            tools = mcpToolProviders,
+                            toolSignature = mcpToolSig,
+                            sessionTag = sessionTag
+                        )
+                        if (newLimit != null && newLimit > contextLimit) {
+                            contextLimit = newLimit
+                            finalPrompt = buildTurnPromptForContext(contextLimit)
+                            expanded = true
+                            _snackbarMessage.value = "Adaptive context expanded to ${AdaptiveContextPlanner.formatK(newLimit)}"
+                        }
+                    }
+                    if (!expanded) {
+                        _chatState.update { it.copy(searchStatus = "Context full · refreshing memory...") }
+                        engine.compactConversation(
+                            recentTurns = priorHistory,
+                            baseSystemPrompt = systemPromptWithMemory,
+                            sampling = currentChatSampling(),
+                            tools = mcpToolProviders,
+                            toolSignature = mcpToolSig,
+                            sessionTag = sessionTag
+                        )
+                    }
                 }
 
                 var attempt = 0
@@ -914,7 +971,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                             is StreamEvent.Error -> {
                                 if (attempt == 0 && LocalInferenceEngine.isContextFullError(event.message)) {
                                     val observed = engine.getCurrentTokenCount()
-                                    if (observed >= 512) {
+                                    if (observed >= 512 && !engineState.value.canExpandContext) {
                                         engine.recordTighterContextLimit(observed)
                                     }
                                     shouldRetryAfterCompaction = true
@@ -935,22 +992,49 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
                     if (shouldRetryAfterCompaction) {
                         attempt++
-                        _chatState.update {
-                            it.copy(
-                                streamingReply = "",
-                                searchStatus = "Context full · auto-compacting & retrying...",
-                                error = null
+                        val expandedRetryLimit = if (engineState.value.canExpandContext) {
+                            _chatState.update {
+                                it.copy(
+                                    streamingReply = "",
+                                    searchStatus = "Context full · expanding window & retrying...",
+                                    error = null
+                                )
+                            }
+                            engine.expandContextWindowIfPossible(
+                                projectedUsedTokens = (contextLimit * 1.5).toInt(),
+                                recentTurns = priorHistory,
+                                baseSystemPrompt = systemPromptWithMemory,
+                                sampling = currentChatSampling(),
+                                tools = mcpToolProviders,
+                                toolSignature = mcpToolSig,
+                                sessionTag = sessionTag
                             )
+                        } else {
+                            null
                         }
-                        engine.compactConversation(
-                            recentTurns = priorHistory.takeLast(2),
-                            baseSystemPrompt = systemPromptWithMemory,
-                            sampling = currentChatSampling(),
-                            tools = mcpToolProviders,
-                            toolSignature = mcpToolSig,
-                            sessionTag = sessionTag
-                        )
-                        _snackbarMessage.value = "Context refreshed automatically (recent memory kept)"
+
+                        if (expandedRetryLimit != null && expandedRetryLimit > contextLimit) {
+                            contextLimit = expandedRetryLimit
+                            finalPrompt = buildTurnPromptForContext(contextLimit)
+                            _snackbarMessage.value = "Adaptive context expanded to ${AdaptiveContextPlanner.formatK(expandedRetryLimit)}"
+                        } else {
+                            _chatState.update {
+                                it.copy(
+                                    streamingReply = "",
+                                    searchStatus = "Context full · auto-compacting & retrying...",
+                                    error = null
+                                )
+                            }
+                            engine.compactConversation(
+                                recentTurns = priorHistory.takeLast(2),
+                                baseSystemPrompt = systemPromptWithMemory,
+                                sampling = currentChatSampling(),
+                                tools = mcpToolProviders,
+                                toolSignature = mcpToolSig,
+                                sessionTag = sessionTag
+                            )
+                            _snackbarMessage.value = "Context refreshed automatically (recent memory kept)"
+                        }
                     } else {
                         break
                     }
@@ -1248,7 +1332,15 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             systemPrompt = systemPrompt,
             sampling = sampling,
             runtimeTuning = currentSettings.toEngineRuntimeTuning(),
-            sessionTag = "compare_${model.spec.id}"
+            sessionTag = "compare_${model.spec.id}",
+            modelCatalogContextTokens = model.spec.contextTokens,
+            contextDemand = ContextDemand(
+                promptChars = prompt.length,
+                imageCount = imagePaths.size,
+                audioCount = audioPaths.size,
+                thinkingEnabled = currentSettings.thinkingEnabled,
+                thinkingBudget = currentSettings.thinkingBudget
+            )
         )
 
         if (loadResult.isFailure) {
@@ -1483,7 +1575,19 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     systemPrompt = tool.systemPrompt,
                     sampling = tool.sampling,
                     runtimeTuning = currentSettings.toEngineRuntimeTuning(),
-                    sessionTag = "tools_${tool.id}"
+                    sessionTag = "tools_${tool.id}",
+                    modelCatalogContextTokens = model.spec.contextTokens,
+                    contextDemand = ContextDemand(
+                        promptChars = builtPrompt.length,
+                        hasDocument = attachedDoc != null,
+                        documentTotalChars = attachedDoc?.totalChars ?: 0,
+                        hasWebSearch = sources.isNotEmpty(),
+                        imageCount = (if (imagePath != null) 1 else 0) +
+                            (if (attachedDoc?.isScannedPdf == true) attachedDoc.renderedPageImagePaths.size else 0),
+                        audioCount = if (audioPath != null) 1 else 0,
+                        thinkingEnabled = currentSettings.thinkingEnabled,
+                        thinkingBudget = currentSettings.thinkingBudget
+                    )
                 )
 
                 if (loadResult.isFailure) {

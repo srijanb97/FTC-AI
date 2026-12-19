@@ -69,6 +69,19 @@ data class DeviceHardwareProfile(
             )
         }
 
+        fun sampleLiveMemory(context: Context): MemorySnapshot {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(memInfo)
+            val totalGb = (memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)).coerceAtLeast(2.0)
+            val availGb = (memInfo.availMem.toDouble() / (1024.0 * 1024.0 * 1024.0)).coerceAtLeast(0.5)
+            return MemorySnapshot(
+                totalRamGb = totalGb,
+                availableRamGb = availGb,
+                isLowMemory = memInfo.lowMemory
+            )
+        }
+
         internal fun classify(
             manufacturer: String,
             model: String,

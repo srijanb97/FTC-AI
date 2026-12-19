@@ -418,7 +418,11 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             Text("Context & Speed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
 
             Text(
-                "Context Window (reloads model)",
+                if (settings.maxContextTokens == 0) {
+                    "Context Window · Adaptive (auto-scales 2K–16K to chat, PDFs, web & live RAM)"
+                } else {
+                    "Context Window · Fixed ${settings.maxContextTokens / 1024}K (clamped to device RAM & model limit)"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -428,7 +432,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(0 to "Auto", 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K").forEach { (tok, lbl) ->
+                listOf(0 to "Adaptive", 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K").forEach { (tok, lbl) ->
                     CompactPill(
                         text = lbl,
                         selected = settings.maxContextTokens == tok,

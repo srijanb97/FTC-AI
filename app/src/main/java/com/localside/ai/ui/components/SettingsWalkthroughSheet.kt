@@ -83,10 +83,10 @@ private val SettingsGuideItems = listOf(
     ),
     SettingGuideItem(
         icon = Icons.Default.Bolt,
-        title = "Context Window & Max Reply Length",
-        recommended = "Auto for both",
-        whatItIs = "• Context Window is the AI's short-term memory — how much of your current conversation it can hold in mind at once.\n• Max Reply Length caps how long a single response can be.",
-        whatChangingDoes = "• Larger Context Window (8K–16K) remembers longer chats or pasted documents, but uses more phone RAM and takes slightly longer to start.\n• Shorter Max Reply (256–512) gives snappy brief answers; Auto lets the AI finish naturally. (FTC-AI also refreshes memory automatically when a chat gets full!)"
+        title = "Adaptive Context Window & Max Reply Length",
+        recommended = "Adaptive · Auto",
+        whatItIs = "• Adaptive Context Window automatically picks the best short-term memory size (2K–16K) for your phone's live free RAM, your model's capability, and your task (quick chat vs. PDFs, deep web search, or long threads).\n• Max Reply Length caps how long a single response can be.",
+        whatChangingDoes = "• Adaptive (Recommended): Starts lean for instant loading, automatically expands upward (4K → 8K → 16K) on supported models as chats grow, scales web/PDF excerpts to fit, and seamlessly refreshes memory if a model's hard limit is reached.\n• Fixed (2K–16K): Pins a specific ceiling (still RAM-protected so your phone never crashes)."
     ),
     SettingGuideItem(
         icon = Icons.Default.Bolt,
