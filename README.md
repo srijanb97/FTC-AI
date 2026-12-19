@@ -4,8 +4,9 @@
 
 ---
 
-## Core Capabilities (`v1.2.1`)
+## Core Capabilities (`v1.2.2`)
 
+- **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet, and 1-tap copy.
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales FTC-Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
 - **FTC-Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
 - **Persistent In-Chat Memory & Local Memory Bank**: Warm KV-cache preservation across turns, SQLite conversation hydration across restarts/tab switches, multimodal recent-photo recall for follow-ups (*"translate it again"*), and a local cross-chat **Memory Bank** (say *"Remember that..."* or manage saved facts in Settings).
@@ -20,6 +21,13 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.2.2` (`versionCode 19` — 2026-12-19)
+- **Play Store Feedback & In-App Review Integration**:
+  - Integrated Google Play In-App Review API (`com.google.android.play:review-ktx:2.0.2`) via `FeedbackHelper` so Play Store users can rate & review FTC-AI natively inside the app, with automatic Play Store listing fallback (`market://details?id=com.localside.ai` → Play Store web URL).
+  - Added respectful, privacy-first automatic review prompting in `MainActivity` + `LocalSideViewModel` (waits until at least 5 completed AI replies with a 30-day cooldown, never interrupting active chat).
+  - Added `FeedbackBottomSheet` and **Settings → Feedback & Reviews** card supporting categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (app version, Android OS, hardware chip & active model — zero chat data), pre-filled GitHub issue reporting, Android Email/Share sheet, and 1-tap copy.
+  - Updated `SettingsWalkthroughSheet` and added 3 unit tests (`FeedbackHelperTest`, 37 tests total).
 
 ### `v1.2.1` (`versionCode 18` — 2026-12-19)
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**:
@@ -95,7 +103,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (34 tests across Core, FTC-Search, Adaptive Context, Audio & Document RAG)
+# Run JVM unit tests (37 tests across Core, FTC-Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK

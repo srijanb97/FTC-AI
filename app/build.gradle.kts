@@ -12,8 +12,8 @@ android {
         applicationId = "com.localside.ai"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.2.1"
+        versionCode = 19
+        versionName = "1.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -91,6 +91,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
     implementation("androidx.documentfile:documentfile:1.1.0")
+
+    // Google Play In-App Review API for native Play Store ratings & reviews
+    implementation("com.google.android.play:review-ktx:2.0.2")
 
     // Offline PDF text extraction (Apache 2.0)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")

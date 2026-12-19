@@ -34,6 +34,7 @@ import com.localside.ai.search.WebSourceSerializer
 import com.localside.ai.util.AttachedDocument
 import com.localside.ai.util.AudioAttachmentHelper
 import com.localside.ai.util.DocumentAttachmentHelper
+import com.localside.ai.util.FeedbackHelper
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -156,6 +157,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _pendingReviewPrompt = MutableStateFlow(false)
+    val pendingReviewPrompt: StateFlow<Boolean> = _pendingReviewPrompt.asStateFlow()
+
     private var activeGenerationJob: Job? = null
 
     init {
@@ -240,6 +244,30 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    fun consumeReviewPrompt() {
+        _pendingReviewPrompt.value = false
+    }
+
+    private fun recordCompletedReplyForReview() {
+        val current = settings.value
+        val nextCount = current.completedReplyCount + 1
+        val nowMs = System.currentTimeMillis()
+        val shouldPrompt = FeedbackHelper.shouldTriggerInAppReview(
+            completedReplyCount = nextCount,
+            lastReviewPromptAtMs = current.lastReviewPromptAtMs,
+            nowMs = nowMs
+        )
+        settingsStore.update {
+            it.copy(
+                completedReplyCount = nextCount,
+                lastReviewPromptAtMs = if (shouldPrompt) nowMs else it.lastReviewPromptAtMs
+            )
+        }
+        if (shouldPrompt) {
+            _pendingReviewPrompt.value = true
+        }
     }
 
     fun handleIncomingSharedText(sharedText: String) {
@@ -967,6 +995,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                                         isGenerating = false
                                     )
                                 }
+                                recordCompletedReplyForReview()
                             }
                             is StreamEvent.Error -> {
                                 if (attempt == 0 && LocalInferenceEngine.isContextFullError(event.message)) {
@@ -1630,6 +1659,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                                     statusText = null
                                 )
                             }
+                            recordCompletedReplyForReview()
                         }
                         is StreamEvent.Error -> {
                             _toolsState.update {

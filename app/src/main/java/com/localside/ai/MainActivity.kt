@@ -47,10 +47,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localside.ai.ui.components.OnboardingModal
+import com.localside.ai.ui.components.findActivity
 import com.localside.ai.ui.screens.ChatScreen
 import com.localside.ai.ui.screens.CompareScreen
 import com.localside.ai.ui.screens.ModelsScreen
@@ -59,6 +61,7 @@ import com.localside.ai.ui.screens.ToolsScreen
 import com.localside.ai.ui.theme.LocalSideTheme
 import com.localside.ai.ui.viewmodel.AppTab
 import com.localside.ai.ui.viewmodel.LocalSideViewModel
+import com.localside.ai.util.FeedbackHelper
 
 class MainActivity : ComponentActivity() {
     private val viewModel: LocalSideViewModel by viewModels()
@@ -103,7 +106,10 @@ private fun LocalSideAppShell(viewModel: LocalSideViewModel) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val pendingReviewPrompt by viewModel.pendingReviewPrompt.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
@@ -112,6 +118,16 @@ private fun LocalSideAppShell(viewModel: LocalSideViewModel) {
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.clearSnackbar()
+        }
+    }
+
+    LaunchedEffect(pendingReviewPrompt) {
+        if (pendingReviewPrompt) {
+            viewModel.consumeReviewPrompt()
+            FeedbackHelper.launchInAppReview(
+                activity = activity,
+                openStoreFallbackOnFailure = false
+            )
         }
     }
 

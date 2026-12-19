@@ -40,7 +40,9 @@ data class AppSettings(
     val memoryEnabled: Boolean = true,
     val mcpEnabled: Boolean = true,
     val tavilyApiKey: String = "",
-    val braveSearchApiKey: String = ""
+    val braveSearchApiKey: String = "",
+    val completedReplyCount: Int = 0,
+    val lastReviewPromptAtMs: Long = 0L
 ) {
     fun resolvedSystemPrompt(): String {
         return if (persona == SystemPersona.CUSTOM && customSystemPrompt.isNotBlank()) {
@@ -118,7 +120,9 @@ class SettingsStore(context: Context) {
             memoryEnabled = prefs.getBoolean(KEY_MEMORY_ENABLED, true),
             mcpEnabled = prefs.getBoolean(KEY_MCP_ENABLED, true),
             tavilyApiKey = prefs.getString(KEY_TAVILY_API_KEY, "").orEmpty(),
-            braveSearchApiKey = prefs.getString(KEY_BRAVE_API_KEY, "").orEmpty()
+            braveSearchApiKey = prefs.getString(KEY_BRAVE_API_KEY, "").orEmpty(),
+            completedReplyCount = prefs.getInt(KEY_COMPLETED_REPLIES, 0),
+            lastReviewPromptAtMs = prefs.getLong(KEY_LAST_REVIEW_PROMPT, 0L)
         )
     }
 
@@ -151,6 +155,8 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
             .putString(KEY_TAVILY_API_KEY, updated.tavilyApiKey)
             .putString(KEY_BRAVE_API_KEY, updated.braveSearchApiKey)
+            .putInt(KEY_COMPLETED_REPLIES, updated.completedReplyCount)
+            .putLong(KEY_LAST_REVIEW_PROMPT, updated.lastReviewPromptAtMs)
             .apply()
         _settings.value = updated
     }
@@ -183,5 +189,7 @@ class SettingsStore(context: Context) {
         private const val KEY_MCP_ENABLED = "mcp_enabled"
         private const val KEY_TAVILY_API_KEY = "tavily_api_key"
         private const val KEY_BRAVE_API_KEY = "brave_search_api_key"
+        private const val KEY_COMPLETED_REPLIES = "completed_reply_count"
+        private const val KEY_LAST_REVIEW_PROMPT = "last_review_prompt_at_ms"
     }
 }

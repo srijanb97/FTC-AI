@@ -122,6 +122,13 @@ private val SettingsGuideItems = listOf(
         recommended = "Leave blank unless needed",
         whatItIs = "A personal access key from huggingface.co. All built-in FTC-AI models are 100% open and do NOT need a token.",
         whatChangingDoes = "Only needed if you paste a custom link to a gated or private model repo on Hugging Face that asks you to sign in before downloading."
+    ),
+    SettingGuideItem(
+        icon = Icons.Default.Public,
+        title = "Feedback & Play Store Reviews",
+        recommended = "Share bugs, ideas & ratings anytime",
+        whatItIs = "Lets you rate FTC-AI right inside the app via Google Play In-App Review or send categorized bug reports, feature requests, and model speed notes via GitHub or Email/Share.",
+        whatChangingDoes = "Device diagnostics (app version, Android OS, and hardware chip) are opt-in and never include your chats, photos, voice clips, or saved memories."
     )
 )
 

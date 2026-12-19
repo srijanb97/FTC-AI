@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Feedback
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -38,10 +40,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.localside.ai.BuildConfig
 import com.localside.ai.engine.BackendPreference
 import com.localside.ai.engine.PrecisionPreference
 import com.localside.ai.engine.RepetitionGuard
@@ -51,10 +55,13 @@ import com.localside.ai.engine.SystemPersona
 import com.localside.ai.ui.components.AddMcpServerDialog
 import com.localside.ai.ui.components.CompactIconButton
 import com.localside.ai.ui.components.CompactPill
+import com.localside.ai.ui.components.FeedbackBottomSheet
 import com.localside.ai.ui.components.HardwareBadge
 import com.localside.ai.ui.components.McpServerRowCard
 import com.localside.ai.ui.components.SettingsWalkthroughSheet
+import com.localside.ai.ui.components.findActivity
 import com.localside.ai.ui.viewmodel.LocalSideViewModel
+import com.localside.ai.util.FeedbackHelper
 import java.util.Locale
 
 @Composable
@@ -62,7 +69,10 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
     val profile = viewModel.hardwareProfile
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     var hfTokenInput by remember(settings.huggingFaceToken) { mutableStateOf(settings.huggingFaceToken) }
     var searchUrlInput by remember(settings.customSearchUrl) { mutableStateOf(settings.customSearchUrl) }
     var tavilyKeyInput by remember(settings.tavilyApiKey) { mutableStateOf(settings.tavilyApiKey) }
@@ -72,6 +82,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
     var showFineSampling by remember { mutableStateOf(false) }
     var showAddMcpDialog by remember { mutableStateOf(false) }
     var showHelpGuide by remember { mutableStateOf(false) }
+    var showFeedbackSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -715,6 +726,52 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             }
         }
 
+        // 10. Feedback, Reviews & Support (Play Store Ready)
+        MinimalSectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Feedback & Reviews", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "FTC-AI v${BuildConfig.VERSION_NAME.removeSuffix("-debug")} · Rate on Play Store or share ideas",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CompactPill(
+                    text = "Rate on Play Store",
+                    selected = true,
+                    icon = Icons.Default.Star,
+                    onClick = {
+                        FeedbackHelper.launchInAppReview(
+                            activity = activity,
+                            openStoreFallbackOnFailure = true
+                        ) { usedStore ->
+                            viewModel.showMessage(
+                                if (usedStore) "Opening FTC-AI on Google Play..." else "Thanks for reviewing FTC-AI!"
+                            )
+                        }
+                    }
+                )
+                CompactPill(
+                    text = "Send Feedback",
+                    selected = false,
+                    icon = Icons.Default.Feedback,
+                    onClick = { showFeedbackSheet = true }
+                )
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
     }
 
@@ -729,6 +786,21 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
         SettingsWalkthroughSheet(
             onReplayWelcomeTour = { viewModel.replayOnboarding() },
             onDismiss = { showHelpGuide = false }
+        )
+    }
+
+    if (showFeedbackSheet) {
+        val diagnostics = remember(profile, engineState.modelName, engineState.activeBackend) {
+            FeedbackHelper.buildDiagnostics(
+                hardwareProfile = profile,
+                activeModelName = engineState.modelName,
+                activeBackendLabel = engineState.activeBackend?.badgeLabel
+            )
+        }
+        FeedbackBottomSheet(
+            diagnostics = diagnostics,
+            onFeedbackNotice = { msg -> viewModel.showMessage(msg) },
+            onDismiss = { showFeedbackSheet = false }
         )
     }
 }
