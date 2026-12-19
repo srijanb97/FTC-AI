@@ -530,7 +530,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             }
         }
 
-        // 7. Web Search Grounding (FTC-Search)
+        // 7. Web Search Grounding (Neo Search)
         MinimalSectionCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -538,7 +538,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Web Search (FTC-Search)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Web Search (Neo Search)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
                         "Default ON for new chats · zero API keys required",
                         style = MaterialTheme.typography.labelSmall,
@@ -736,7 +736,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Feedback & Reviews", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "FTC-AI v${BuildConfig.VERSION_NAME.removeSuffix("-debug")} · Rate on Play Store or share ideas",
+                        "Neo v${BuildConfig.VERSION_NAME.removeSuffix("-debug")} · Rate on Play Store or share ideas",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -758,7 +758,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                             openStoreFallbackOnFailure = true
                         ) { usedStore ->
                             viewModel.showMessage(
-                                if (usedStore) "Opening FTC-AI on Google Play..." else "Thanks for reviewing FTC-AI!"
+                                if (usedStore) "Opening Neo on Google Play..." else "Thanks for reviewing Neo!"
                             )
                         }
                     }

@@ -27,7 +27,7 @@ enum class FeedbackCategory(
         label = "Feature",
         githubLabel = "enhancement",
         titlePrefix = "[Feature]",
-        placeholder = "What feature or workflow would make FTC-AI more useful for you?"
+        placeholder = "What feature or workflow would make Neo more useful for you?"
     ),
     PERFORMANCE(
         label = "Model / Speed",
@@ -54,12 +54,12 @@ data class DeviceDiagnostics(
 ) {
     fun toCompactLine(): String {
         val modelPart = activeModelName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-        return "FTC-AI v$appVersion · Android $androidRelease (API $sdkInt) · $deviceSummary · $hardwareSummary$modelPart"
+        return "Neo v$appVersion · Android $androidRelease (API $sdkInt) · $deviceSummary · $hardwareSummary$modelPart"
     }
 
     fun toMarkdownBlock(): String = buildString {
         appendLine("### Device Diagnostics (No chat data included)")
-        appendLine("- **App**: FTC-AI v$appVersion")
+        appendLine("- **App**: Neo v$appVersion")
         appendLine("- **Android**: $androidRelease (API $sdkInt)")
         appendLine("- **Device**: $deviceSummary")
         appendLine("- **Hardware**: $hardwareSummary")
@@ -71,7 +71,7 @@ data class DeviceDiagnostics(
 }
 
 /**
- * Play Store In-App Review & structured user feedback helper for FTC-AI.
+ * Play Store In-App Review & structured user feedback helper for Neo.
  *
  * - Uses Google Play In-App Review API (`ReviewManagerFactory`) for frictionless ratings
  *   without leaving the app, with graceful fallback to the Google Play Store listing.
@@ -97,7 +97,7 @@ object FeedbackHelper {
     }
 
     /**
-     * Returns true when the user has meaningfully used FTC-AI (>= [MIN_REPLIES_FOR_AUTO_REVIEW]
+     * Returns true when the user has meaningfully used Neo (>= [MIN_REPLIES_FOR_AUTO_REVIEW]
      * completed replies) and hasn't been prompted in the last 30 days.
      */
     fun shouldTriggerInAppReview(
@@ -261,14 +261,14 @@ object FeedbackHelper {
         diagnostics: DeviceDiagnostics?,
         includeDiagnostics: Boolean
     ): Boolean {
-        val subject = "FTC-AI ${category.label} Feedback (v${BuildConfig.VERSION_NAME.removeSuffix("-debug")})"
+        val subject = "Neo ${category.label} Feedback (v${BuildConfig.VERSION_NAME.removeSuffix("-debug")})"
         val body = buildFormattedFeedbackBody(category, message, diagnostics, includeDiagnostics)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, body)
         }
-        val chooser = Intent.createChooser(sendIntent, "Send FTC-AI Feedback").apply {
+        val chooser = Intent.createChooser(sendIntent, "Send Neo Feedback").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {

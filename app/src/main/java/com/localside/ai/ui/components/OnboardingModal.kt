@@ -74,9 +74,9 @@ import com.localside.ai.ui.theme.GoogleSansFlexFamily
 import kotlinx.coroutines.launch
 
 /**
- * First-launch swipeable 4-screen onboarding modal for FTC-AI:
- * 1. Welcome to FTC-AI
- * 2. What FTC-AI is & how it works in plain layman terms
+ * First-launch swipeable 4-screen onboarding modal for Neo:
+ * 1. Welcome to Neo
+ * 2. What Neo is & how it works in plain layman terms
  * 3. Built for Greener AI (sustainable on-device efficiency)
  * 4. Reminder to share a review once the user has tried the app enough
  */
@@ -368,7 +368,7 @@ private fun WelcomeSlide(
     )
     Spacer(Modifier.height(4.dp))
     Text(
-        text = "FTC-AI",
+        text = "Neo",
         style = MaterialTheme.typography.headlineMedium,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center
@@ -496,14 +496,14 @@ private fun ReviewSlide(amber: Color, violet: Color, isDark: Boolean) {
     Spacer(Modifier.height(16.dp))
 
     Text(
-        text = "Love FTC-AI? Leave a Review!",
+        text = "Love Neo? Leave a Review!",
         style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center
     )
     Spacer(Modifier.height(10.dp))
     Text(
-        text = "No rush at all — explore FTC-AI, try chatting offline, compare models side-by-side, and test voice & camera features first.",
+        text = "No rush at all — explore Neo, try chatting offline, compare models side-by-side, and test voice & camera features first.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -534,7 +534,7 @@ private fun ReviewSlide(amber: Color, violet: Color, isDark: Boolean) {
                 }
             }
             Text(
-                text = "Once you've used FTC-AI enough, submitting an honest review helps more people discover free, private, greener AI!",
+                text = "Once you've used Neo enough, submitting an honest review helps more people discover free, private, greener AI!",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center

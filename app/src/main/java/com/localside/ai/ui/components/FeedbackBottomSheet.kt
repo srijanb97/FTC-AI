@@ -64,10 +64,10 @@ internal fun Context.findActivity(): Activity? {
 }
 
 /**
- * Play Store–ready Feedback & Rating sheet for FTC-AI.
+ * Play Store–ready Feedback & Rating sheet for Neo.
  *
  * Lets users:
- * 1. Rate FTC-AI natively via Google Play In-App Review (or open the Play Store listing directly).
+ * 1. Rate Neo natively via Google Play In-App Review (or open the Play Store listing directly).
  * 2. Submit categorized feedback (Bug, Feature, Model/Speed, General) with optional anonymized
  *    device diagnostics via GitHub Issues, Email/Share sheet, or clipboard copy.
  */
@@ -115,7 +115,7 @@ fun FeedbackBottomSheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Help shape FTC-AI on Google Play",
+                        text = "Help shape Neo on Google Play",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -154,7 +154,7 @@ fun FeedbackBottomSheet(
                         }
                         Spacer(Modifier.width(2.dp))
                         Text(
-                            text = "Enjoying FTC-AI?",
+                            text = "Enjoying Neo?",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -175,7 +175,7 @@ fun FeedbackBottomSheet(
                                     openStoreFallbackOnFailure = true
                                 ) { usedStore ->
                                     onFeedbackNotice(
-                                        if (usedStore) "Opening FTC-AI on Google Play..." else "Thanks for reviewing FTC-AI!"
+                                        if (usedStore) "Opening Neo on Google Play..." else "Thanks for reviewing Neo!"
                                     )
                                 }
                             }

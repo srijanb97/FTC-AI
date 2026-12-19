@@ -50,8 +50,8 @@ private val SettingsGuideItems = listOf(
         icon = Icons.Default.Psychology,
         title = "Memory (Long-Term & In-Chat)",
         recommended = "ON",
-        whatItIs = "Lets FTC-AI remember personal facts and preferences across all your chats (stored 100% locally on your phone), while keeping every active conversation's history and recent photos intact.",
-        whatChangingDoes = "When ON, you can say 'Remember that...' in chat or add facts here (like your diet, preferred language, or coding style) and FTC-AI will use them automatically. Turn OFF or tap × anytime to remove memories."
+        whatItIs = "Lets Neo remember personal facts and preferences across all your chats (stored 100% locally on your phone), while keeping every active conversation's history and recent photos intact.",
+        whatChangingDoes = "When ON, you can say 'Remember that...' in chat or add facts here (like your diet, preferred language, or coding style) and Neo will use them automatically. Turn OFF or tap × anytime to remove memories."
     ),
     SettingGuideItem(
         icon = Icons.Default.Psychology,
@@ -104,10 +104,10 @@ private val SettingsGuideItems = listOf(
     ),
     SettingGuideItem(
         icon = Icons.Default.Public,
-        title = "Web Search (FTC-Search)",
+        title = "Web Search (Neo Search)",
         recommended = "Default OFF · 5 sources · Zero API keys needed",
-        whatItIs = "Controls FTC-Search, a built-in multi-engine search & deep page reader (DuckDuckGo, Bing, Wikivoyage, Wikipedia, StackOverflow, GitHub, and live World News RSS) with BM25+ passage ranking so your local AI reads real facts instead of listing links.",
-        whatChangingDoes = "• Default ON automatically searches the web for every new chat (you can always toggle Web Search per chat inside the + button).\n• Sources per query (3 / 5 / 8): More sources give deeper detail, while fewer reply faster.\n• Optional BYOK keys (Tavily, Brave Search, or SearXNG): Completely optional — zero-key FTC-Search works out of the box."
+        whatItIs = "Controls Neo Search, a built-in multi-engine search & deep page reader (DuckDuckGo, Bing, Wikivoyage, Wikipedia, StackOverflow, GitHub, and live World News RSS) with BM25+ passage ranking so your local AI reads real facts instead of listing links.",
+        whatChangingDoes = "• Default ON automatically searches the web for every new chat (you can always toggle Web Search per chat inside the + button).\n• Sources per query (3 / 5 / 8): More sources give deeper detail, while fewer reply faster.\n• Optional BYOK keys (Tavily, Brave Search, or SearXNG): Completely optional — zero-key Neo Search works out of the box."
     ),
     SettingGuideItem(
         icon = Icons.Default.Extension,
@@ -120,14 +120,14 @@ private val SettingsGuideItems = listOf(
         icon = Icons.Default.Key,
         title = "Hugging Face Token (Optional)",
         recommended = "Leave blank unless needed",
-        whatItIs = "A personal access key from huggingface.co. All built-in FTC-AI models are 100% open and do NOT need a token.",
+        whatItIs = "A personal access key from huggingface.co. All built-in Neo models are 100% open and do NOT need a token.",
         whatChangingDoes = "Only needed if you paste a custom link to a gated or private model repo on Hugging Face that asks you to sign in before downloading."
     ),
     SettingGuideItem(
         icon = Icons.Default.Public,
         title = "Feedback & Play Store Reviews",
         recommended = "Share bugs, ideas & ratings anytime",
-        whatItIs = "Lets you rate FTC-AI right inside the app via Google Play In-App Review or send categorized bug reports, feature requests, and model speed notes via GitHub or Email/Share.",
+        whatItIs = "Lets you rate Neo right inside the app via Google Play In-App Review or send categorized bug reports, feature requests, and model speed notes via GitHub or Email/Share.",
         whatChangingDoes = "Device diagnostics (app version, Android OS, and hardware chip) are opt-in and never include your chats, photos, voice clips, or saved memories."
     )
 )
@@ -187,7 +187,7 @@ fun SettingsWalkthroughSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "New to local AI? Every default setting in FTC-AI is already tuned to work great out of the box — you never have to touch advanced dials unless you want to experiment!",
+                    text = "New to local AI? Every default setting in Neo is already tuned to work great out of the box — you never have to touch advanced dials unless you want to experiment!",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(10.dp)

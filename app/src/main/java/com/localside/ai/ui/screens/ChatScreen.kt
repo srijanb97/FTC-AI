@@ -393,7 +393,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                             ComposerPlusAction(
                                 icon = Icons.Default.Public,
                                 title = "Deep Web Search",
-                                subtitle = "FTC-Search multi-engine + deep page reader",
+                                subtitle = "Neo Search multi-engine + deep page reader",
                                 badge = if (chatState.webSearchEnabled) "ON" else "OFF",
                                 active = chatState.webSearchEnabled,
                                 dividerBefore = true,

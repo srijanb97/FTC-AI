@@ -163,7 +163,7 @@ class ModelRepository(
                     try {
                         val requestBuilder = Request.Builder()
                             .url(spec.downloadUrl)
-                            .header("User-Agent", "FTC-AI-Android/1.1")
+                            .header("User-Agent", "Neo-Android/1.3")
 
                         if (existingBytes > 0L) {
                             requestBuilder.header("Range", "bytes=$existingBytes-")

@@ -86,7 +86,7 @@ object WebSourceSerializer {
 }
 
 /**
- * FTC-Search: DonSeTch-inspired, privacy-respecting local meta-search & deep page reader
+ * Neo Search: DonSeTch-inspired, privacy-respecting local meta-search & deep page reader
  * engineered for on-device Android LLMs.
  *
  * Pipeline:
@@ -238,14 +238,14 @@ class WebSearchClient(
                     WebSearchResult(
                         query = cleanedQuery,
                         sources = ordered,
-                        providerName = usedLabels.joinToString("+").ifBlank { "FTC-Search" },
+                        providerName = usedLabels.joinToString("+").ifBlank { "Neo Search" },
                         pagesReadCount = ordered.count { it.pageExcerpt.isNotBlank() }
                     )
                 )
             }
         }
 
-        // 3. Zero-key FTC-Search multi-index fan-out (DDG + Bing RSS + intent reference indexes)
+        // 3. Zero-key Neo Search multi-index fan-out (DDG + Bing RSS + intent reference indexes)
         val statusLabel = when (intent) {
             SearchIntent.TRAVEL_CULTURE -> "Searching web, Wikivoyage & guides for \"$cleanedQuery\"..."
             SearchIntent.CODING_TECH -> "Searching web, StackOverflow & GitHub for \"$cleanedQuery\"..."
@@ -288,9 +288,9 @@ class WebSearchClient(
             )
             val ordered = sortByEvidenceDepth(enriched).take(limit)
             val providerTag = when (intent) {
-                SearchIntent.TRAVEL_CULTURE -> "FTC-Search · Guides"
-                SearchIntent.CODING_TECH -> "FTC-Search · Dev"
-                else -> "FTC-Search"
+                SearchIntent.TRAVEL_CULTURE -> "Neo Search · Guides"
+                SearchIntent.CODING_TECH -> "Neo Search · Dev"
+                else -> "Neo Search"
             }
             return@withContext Result.success(
                 WebSearchResult(
@@ -322,7 +322,7 @@ class WebSearchClient(
     /**
      * Public focused page reader for built-in MCP `fetch_webpage` tool.
      * Uses the exact same LRU cache, Tier-1 structured block extractor, BM25+ passage selector,
-     * and safe Tier-2 SPA WebView renderer as FTC-Search.
+     * and safe Tier-2 SPA WebView renderer as Neo Search.
      */
     suspend fun readUrlFocused(
         url: String,
@@ -515,7 +515,7 @@ class WebSearchClient(
         val url = "https://api.github.com/search/repositories?q=$encoded&sort=stars&order=desc&per_page=$limit"
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "FTC-AI-Android/1.2")
+            .header("User-Agent", "Neo-Android/1.3")
             .header("Accept", "application/vnd.github+json")
             .build()
 

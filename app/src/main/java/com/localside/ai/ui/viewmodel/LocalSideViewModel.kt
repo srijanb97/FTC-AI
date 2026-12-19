@@ -450,7 +450,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateCustomSearchUrl(url: String) {
         settingsStore.update { it.copy(customSearchUrl = url.trim()) }
         _snackbarMessage.value = if (url.isBlank()) {
-            "Using built-in FTC-Search multi-engine web search"
+            "Using built-in Neo Search multi-engine web search"
         } else {
             "Custom SearXNG search endpoint saved"
         }

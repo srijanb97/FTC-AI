@@ -42,7 +42,7 @@ class BuiltInDeviceMcpTools(
 
     fun serverConfig(enabled: Boolean = true): McpServerConfig = McpServerConfig(
         id = SERVER_ID,
-        name = "FTC-AI Device Tools",
+        name = "Neo Device Tools",
         url = "local://device",
         isBuiltIn = true,
         enabled = enabled,
@@ -144,7 +144,7 @@ class BuiltInDeviceMcpTools(
                     "No web results found for \"$cleaned\"."
                 } else {
                     buildString {
-                        appendLine("FTC-Search (${res.providerName}) results for \"$cleaned\":")
+                        appendLine("Neo Search (${res.providerName}) results for \"$cleaned\":")
                         res.sources.forEachIndexed { idx, src ->
                             appendLine("[${idx + 1}] ${src.title} (${src.domain}) - ${src.url}")
                             val body = src.pageExcerpt.ifBlank { src.snippet }.take(520)
@@ -196,7 +196,7 @@ class BuiltInDeviceMcpTools(
             ),
             McpToolDefinition(
                 name = "web_search",
-                description = "Search the live web using FTC-Search (multi-engine fusion + deep page reading) to find up-to-date facts, local guides, news, or developer docs.",
+                description = "Search the live web using Neo Search (multi-engine fusion + deep page reading) to find up-to-date facts, local guides, news, or developer docs.",
                 inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Search query"},"max_results":{"type":"integer","description":"Number of results (3-6)"}},"required":["query"]}"""
             ),
             McpToolDefinition(

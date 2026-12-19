@@ -259,7 +259,7 @@ class VoiceClipRecorder(private val context: Context) {
                 runCatching { outFile.delete() }
                 onFinished(Result.failure(err))
             }
-        }, "FTC-AI-AudioRecorder").apply { isDaemon = true }
+        }, "Neo-AudioRecorder").apply { isDaemon = true }
 
         workerThread = thread
         thread.start()

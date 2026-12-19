@@ -140,7 +140,7 @@ class ModelDownloadService : Service() {
 
         val primary = downloading.firstOrNull()
         val title = when {
-            primary == null -> "FTC-AI · Preparing model download..."
+            primary == null -> "Neo · Preparing model download..."
             downloading.size == 1 -> "Downloading ${primary.spec.name}"
             else -> "Downloading ${downloading.size} AI models"
         }
@@ -196,7 +196,7 @@ class ModelDownloadService : Service() {
                     "Model Downloads",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Shows progress while FTC-AI downloads models in the background."
+                    description = "Shows progress while Neo downloads models in the background."
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
@@ -208,7 +208,7 @@ class ModelDownloadService : Service() {
         if (wakeLock?.isHeld == true) return
         runCatching {
             val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FTC-AI:ModelDownload").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Neo:ModelDownload").apply {
                 setReferenceCounted(false)
                 acquire(2 * 60 * 60 * 1000L) // 2 hour safety ceiling
             }

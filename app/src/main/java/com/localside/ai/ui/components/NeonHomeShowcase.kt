@@ -200,14 +200,14 @@ fun NeonHomeEmptyState(
 
         Spacer(Modifier.height(14.dp))
 
-        // Shimmering Neon "FTC-AI" brand wordmark
+        // Shimmering Neon "Neo" brand wordmark
         val brandBrush = Brush.linearGradient(
             colors = listOf(palette.cyan, palette.indigo, palette.violet, palette.cyan),
             start = Offset(-140f + shimmerShift * 420f, 0f),
             end = Offset(140f + shimmerShift * 420f, 80f)
         )
         Text(
-            text = "FTC-AI",
+            text = "Neo",
             style = TextStyle(
                 brush = brandBrush,
                 fontFamily = GoogleSansFlexFamily,
@@ -358,7 +358,7 @@ fun NeonNoModelsWelcomeCard(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "FTC-AI",
+                            text = "Neo",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -504,7 +504,7 @@ private fun NeonAiOrb(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "FTC-AI",
+                    contentDescription = "Neo",
                     tint = palette.indigo,
                     modifier = Modifier.size(iconSize)
                 )

@@ -131,7 +131,7 @@ private fun QuickActionSheet(
     fun executeTool(tool: AiToolPreset) {
         val model = activeModel
         if (model == null) {
-            error = "No offline model downloaded yet. Open FTC-AI to download a model."
+            error = "No offline model downloaded yet. Open Neo to download a model."
             return
         }
         runningJob?.cancel()
@@ -191,7 +191,7 @@ private fun QuickActionSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "FTC-AI Companion",
+                        text = "Neo Companion",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
