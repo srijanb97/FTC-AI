@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft neon bloom behind the primary orbital ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.4">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:type="sweep">
+                <item android:color="#4038BDF8" android:offset="0.0" />
+                <item android:color="#407AA2F7" android:offset="0.28" />
+                <item android:color="#40C084FC" android:offset="0.58" />
+                <item android:color="#4034D399" android:offset="0.82" />
+                <item android:color="#4038BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Primary sweep-gradient neon orbital ring (Cyan -> Indigo -> Violet -> Mint) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:type="sweep">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF7AA2F7" android:offset="0.28" />
+                <item android:color="#FFC084FC" android:offset="0.58" />
+                <item android:color="#FF34D399" android:offset="0.82" />
+                <item android:color="#FF38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner counter-accent neon ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,31.5 A22.5,22.5 0 1,1 53.99,31.5 Z"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:type="sweep">
+                <item android:color="#10C084FC" android:offset="0.0" />
+                <item android:color="#B8C084FC" android:offset="0.32" />
+                <item android:color="#CC38BDF8" android:offset="0.68" />
+                <item android:color="#10C084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Orbiting cyan neon particle (top-right on outer ring) -->
+    <path
+        android:fillColor="#5538BDF8"
+        android:pathData="M73.8,29.4 A4.8,4.8 0 1,1 73.79,29.4 Z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M73.8,31.8 A2.4,2.4 0 1,1 73.79,31.8 Z" />
+    <path
+        android:fillColor="#FFE8FAFF"
+        android:pathData="M73.8,33.2 A1.0,1.0 0 1,1 73.79,33.2 Z" />
+
+    <!-- Orbiting violet neon particle (bottom-left on inner ring) -->
+    <path
+        android:fillColor="#55C084FC"
+        android:pathData="M38.1,65.7 A4.2,4.2 0 1,1 38.09,65.7 Z" />
+    <path
+        android:fillColor="#FFC084FC"
+        android:pathData="M38.1,67.8 A2.1,2.1 0 1,1 38.09,67.8 Z" />
+    <path
+        android:fillColor="#FFF6ECFF"
+        android:pathData="M38.1,69.05 A0.85,0.85 0 1,1 38.09,69.05 Z" />
+
+    <!-- Obsidian glass inner core disc -->
+    <path
+        android:fillColor="#FF0C1018"
+        android:pathData="M54,36.5 A17.5,17.5 0 1,1 53.99,36.5 Z"
+        android:strokeColor="#807AA2F7"
+        android:strokeWidth="0.9" />
+
+    <!-- Central AutoAwesome neural spark emblem (matching NeonAiOrb core) -->
+    <path android:pathData="M51.5,43.5 L54.6,51.4 L62.5,54.5 L54.6,57.6 L51.5,65.5 L48.4,57.6 L40.5,54.5 L48.4,51.4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="63"
+                android:endY="66"
+                android:startX="40"
+                android:startY="43"
+                android:type="linear">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF7AA2F7" android:offset="0.52" />
+                <item android:color="#FFC084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Secondary upper-right micro neural spark -->
+    <path android:pathData="M62.5,42.2 L63.85,45.15 L66.8,46.5 L63.85,47.85 L62.5,50.8 L61.15,47.85 L58.2,46.5 L61.15,45.15 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="67"
+                android:endY="51"
+                android:startX="58"
+                android:startY="42"
+                android:type="linear">
+                <item android:color="#FF34D399" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
