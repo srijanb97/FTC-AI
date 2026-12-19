@@ -469,7 +469,7 @@ fun ToolsScreen(viewModel: LocalSideViewModel) {
                     }
 
                     if (state.outputText.isNotEmpty()) {
-                        MarkdownCodeText(text = state.outputText)
+                        MarkdownCodeText(text = state.outputText, sources = state.webSources)
                     }
                 }
             }

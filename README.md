@@ -4,12 +4,12 @@
 
 ---
 
-## Core Capabilities (`v1.3.1`)
+## Core Capabilities (`v1.3.2`)
 
 - **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
 - **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet, and 1-tap copy.
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales Neo Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
-- **Neo Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
+- **Neo Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), clickable inline `[1]` `[2]` citations & links, and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
 - **Persistent In-Chat Memory & Local Memory Bank**: Warm KV-cache preservation across turns, SQLite conversation hydration across restarts/tab switches, multimodal recent-photo recall for follow-ups (*"translate it again"*), and a local cross-chat **Memory Bank** (say *"Remember that..."* or manage saved facts in Settings).
 - **Offline PDF & Document Reader (On-Device RAG)**: Attach `.pdf` (selectable text via Apache-2.0 `pdfbox-android` + scanned PDF fallback via Android `PdfRenderer` → Gemma 4 Vision), `.docx`, `.txt`, `.md`, `.csv`, `.json`, and code files from the `+` dropdown. Files stay attached across follow-up turns with offline BM25 page/section retrieval scaled to the active context window.
 - **Multimodal Vision & Native Multilingual Voice**: Camera capture & gallery images for **Gemma 4 Vision** (`ImageDecoder` with EXIF orientation & resizing), plus native in-app 16 kHz PCM WAV recording (`AudioRecord`) passed directly via `Content.AudioFile` + `audioBackend` so **Gemma 4** hears spoken native languages verbatim without Google Speech Services transliteration (auto-deleting temp WAVs after inference).
@@ -22,6 +22,10 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.2` (`versionCode 22` — 2026-12-19) — Clickable Inline Citations & Web-Only Citations
+- **Web-Only Citations**: Removed citation hints from offline base system prompts so `[1]` `[2]` citations appear **only** when Web Search (Neo Search) is turned ON.
+- **Clickable Inline Citations, Markdown Links & URLs**: Upgraded `MarkdownCodeText` with Compose `LinkAnnotation.Url` so inline `[1]`, `[2]`, `[1, 2]` badges, markdown `[Title](https://...)` links, bare `https://...` URLs, and bottom `WebSourcesStrip` chips all open cleanly in the browser (`ACTION_VIEW` + `FLAG_ACTIVITY_NEW_TASK` + Android 11+ `<queries>` browser declaration).
 
 ### `v1.3.1` (`versionCode 21` — 2026-12-19) — Bug Fixes & Play Store Launch Prep
 - **Fixed Leading `"Neo"` Reply Prefix**: Refined system persona wording (`InferenceTypes`, `LocalInferenceEngine`) and added `stripLeadingAssistantPrefix` so small models no longer prepend `"Neo"` or `"Neo:"` to every reply while keeping legitimate sentences intact.
@@ -112,7 +116,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (38 tests across Core, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
+# Run JVM unit tests (39 tests across Core, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK

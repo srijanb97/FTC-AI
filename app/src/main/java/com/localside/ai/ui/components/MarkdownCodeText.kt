@@ -37,16 +37,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.localside.ai.engine.LocalInferenceEngine
+import com.localside.ai.search.WebSource
 import com.localside.ai.ui.theme.CodeBgDark
 import com.localside.ai.ui.theme.CodeHeaderDark
 import com.localside.ai.ui.theme.CodeTextLight
@@ -66,6 +75,10 @@ object MarkdownSegmentParser {
     private val BULLET_LINE_REGEX = Regex("""^(\s*)[*+-]\s+(.*)$""")
     private val BLOCKQUOTE_PREFIX_REGEX = Regex("""^\s*>\s?""")
     private val MULTI_HASH_REGEX = Regex("""#{2,}\s*""")
+    private val MARKDOWN_LINK_AT_START_REGEX = Regex("""^\[([^\[\]\n]{1,120})]\((https?://[^\s)\n]+)\)""")
+    private val CITATION_AT_START_REGEX = Regex("""^\[(\d+(?:\s*,\s*\d+)*)]""")
+    private val BARE_URL_AT_START_REGEX = Regex("""^(https?://[^\s<>()\[\]"']+)""")
+    private val TRAILING_URL_PUNCT = setOf('.', ',', ';', ':', '!', '?', ')', ']')
 
     fun stripThinking(raw: String): String {
         val (_, answer) = LocalInferenceEngine.splitThoughtAndAnswer("", raw)
@@ -155,10 +168,18 @@ object MarkdownSegmentParser {
     }
 
     /**
-     * Renders prose into an [AnnotatedString] with clean typography and zero raw markdown symbols
-     * (`**`, `***`, `__`, `#`, `##`, `###`, stray `*` wrappers, or `---` rules), even mid-stream.
+     * Renders prose into an [AnnotatedString] with clean typography, zero raw markdown symbols,
+     * and clickable [LinkAnnotation.Url] links for:
+     * - Inline web search citations `[1]`, `[2]`, `[1, 2]` (ONLY when [sources] is non-empty)
+     * - Markdown links `[Title](https://...)`
+     * - Bare `https://...` / `http://...` URLs
      */
-    internal fun formatCleanProse(input: String): AnnotatedString = buildAnnotatedString {
+    internal fun formatCleanProse(
+        input: String,
+        sources: List<WebSource> = emptyList(),
+        linkColor: Color = Color(0xFF2563EB),
+        linkListener: LinkInteractionListener? = null
+    ): AnnotatedString = buildAnnotatedString {
         val rawLines = input.lines()
         var firstEmitted = true
 
@@ -181,7 +202,7 @@ object MarkdownSegmentParser {
                     val hashCount = dequoted.trimStart().takeWhile { it == '#' }.length
                     val headingSize = if (hashCount <= 2) 16.sp else 15.sp
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = headingSize)) {
-                        appendCleanInline(headingBody, defaultBold = true)
+                        appendCleanInline(headingBody, defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener)
                     }
                 }
                 continue
@@ -193,33 +214,117 @@ object MarkdownSegmentParser {
                 val itemBody = bulletMatch.groupValues[2]
                 append(indent)
                 append("• ")
-                appendCleanInline(itemBody, defaultBold = false)
+                appendCleanInline(itemBody, defaultBold = false, sources = sources, linkColor = linkColor, linkListener = linkListener)
                 continue
             }
 
-            appendCleanInline(dequoted, defaultBold = false)
+            appendCleanInline(dequoted, defaultBold = false, sources = sources, linkColor = linkColor, linkListener = linkListener)
         }
     }
 
-    private fun AnnotatedString.Builder.appendCleanInline(line: String, defaultBold: Boolean) {
+    private fun AnnotatedString.Builder.appendCleanInline(
+        line: String,
+        defaultBold: Boolean,
+        sources: List<WebSource>,
+        linkColor: Color,
+        linkListener: LinkInteractionListener?
+    ) {
         // Strip accidental multi-hash markdown markers (e.g. "### ") while keeping "#1" or "C#"
         val sanitized = MULTI_HASH_REGEX.replace(line, "")
         var i = 0
         val len = sanitized.length
 
+        val urlLinkStyle = TextLinkStyles(
+            style = SpanStyle(
+                color = linkColor,
+                fontWeight = FontWeight.Medium,
+                textDecoration = TextDecoration.Underline
+            )
+        )
+        val citationLinkStyle = TextLinkStyles(
+            style = SpanStyle(
+                color = linkColor,
+                fontWeight = FontWeight.SemiBold,
+                background = linkColor.copy(alpha = 0.14f)
+            )
+        )
+
         while (i < len) {
             when {
+                // Markdown link: [Label](https://...)
+                sanitized[i] == '[' && MARKDOWN_LINK_AT_START_REGEX.find(sanitized.substring(i)) != null -> {
+                    val m = MARKDOWN_LINK_AT_START_REGEX.find(sanitized.substring(i))!!
+                    val label = m.groupValues[1].trim()
+                    val url = m.groupValues[2].trim()
+                    withLink(LinkAnnotation.Url(url = url, styles = urlLinkStyle, linkInteractionListener = linkListener)) {
+                        append(label)
+                    }
+                    i += m.value.length
+                }
+
+                // Inline web search citation: [1], [2], [1, 2] -> clickable link(s) to source URL
+                sanitized[i] == '[' && sources.isNotEmpty() && CITATION_AT_START_REGEX.find(sanitized.substring(i)) != null -> {
+                    val m = CITATION_AT_START_REGEX.find(sanitized.substring(i))!!
+                    val nums = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }
+                    val validSources = nums.mapNotNull { n ->
+                        sources.getOrNull(n - 1)?.let { src -> n to src }
+                    }
+                    if (validSources.isNotEmpty()) {
+                        validSources.forEachIndexed { idx, (num, src) ->
+                            if (idx > 0) append(" ")
+                            withLink(
+                                LinkAnnotation.Url(
+                                    url = src.url,
+                                    styles = citationLinkStyle,
+                                    linkInteractionListener = linkListener
+                                )
+                            ) {
+                                append("[$num]")
+                            }
+                        }
+                        i += m.value.length
+                    } else {
+                        append('[')
+                        i++
+                    }
+                }
+
+                // Bare URL: https://... or http://...
+                (sanitized.startsWith("https://", i) || sanitized.startsWith("http://", i)) &&
+                    BARE_URL_AT_START_REGEX.find(sanitized.substring(i)) != null -> {
+                    val m = BARE_URL_AT_START_REGEX.find(sanitized.substring(i))!!
+                    var rawUrl = m.groupValues[1]
+                    while (rawUrl.isNotEmpty() && rawUrl.last() in TRAILING_URL_PUNCT) {
+                        rawUrl = rawUrl.dropLast(1)
+                    }
+                    if (rawUrl.length > 10) {
+                        withLink(
+                            LinkAnnotation.Url(
+                                url = rawUrl,
+                                styles = urlLinkStyle,
+                                linkInteractionListener = linkListener
+                            )
+                        ) {
+                            append(rawUrl)
+                        }
+                        i += rawUrl.length
+                    } else {
+                        append(sanitized[i])
+                        i++
+                    }
+                }
+
                 // Bold + Italic (***text***) or streaming unclosed ***text
                 sanitized.startsWith("***", i) -> {
                     val end = sanitized.indexOf("***", i + 3)
                     val style = SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)
                     if (end > i + 3) {
-                        withStyle(style) { appendCleanInline(sanitized.substring(i + 3, end), defaultBold = true) }
+                        withStyle(style) { appendCleanInline(sanitized.substring(i + 3, end), defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener) }
                         i = end + 3
                     } else {
                         val rest = sanitized.substring(i + 3).trimEnd('*')
                         if (rest.isNotEmpty()) {
-                            withStyle(style) { appendCleanInline(rest, defaultBold = true) }
+                            withStyle(style) { appendCleanInline(rest, defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener) }
                         }
                         i = len
                     }
@@ -230,13 +335,13 @@ object MarkdownSegmentParser {
                     val end = sanitized.indexOf("**", i + 2)
                     val style = SpanStyle(fontWeight = FontWeight.SemiBold)
                     if (end > i + 2) {
-                        withStyle(style) { appendCleanInline(sanitized.substring(i + 2, end), defaultBold = true) }
+                        withStyle(style) { appendCleanInline(sanitized.substring(i + 2, end), defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener) }
                         i = end + 2
                     } else {
                         // Streaming mid-bold or stray **: strip the ** and style the inner text cleanly
                         val rest = sanitized.substring(i + 2).trimEnd('*')
                         if (rest.isNotEmpty()) {
-                            withStyle(style) { appendCleanInline(rest, defaultBold = true) }
+                            withStyle(style) { appendCleanInline(rest, defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener) }
                         }
                         i = len
                     }
@@ -247,12 +352,12 @@ object MarkdownSegmentParser {
                     val end = sanitized.indexOf("__", i + 2)
                     val style = SpanStyle(fontWeight = FontWeight.SemiBold)
                     if (end > i + 2) {
-                        withStyle(style) { appendCleanInline(sanitized.substring(i + 2, end), defaultBold = true) }
+                        withStyle(style) { appendCleanInline(sanitized.substring(i + 2, end), defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener) }
                         i = end + 2
                     } else {
                         val rest = sanitized.substring(i + 2).trimEnd('_')
                         if (rest.isNotEmpty()) {
-                            withStyle(style) { appendCleanInline(rest, defaultBold = true) }
+                            withStyle(style) { appendCleanInline(rest, defaultBold = true, sources = sources, linkColor = linkColor, linkListener = linkListener) }
                         }
                         i = len
                     }
@@ -320,8 +425,24 @@ fun MarkdownCodeText(
     text: String,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
-    isStreaming: Boolean = false
+    isStreaming: Boolean = false,
+    sources: List<WebSource> = emptyList()
 ) {
+    val context = LocalContext.current
+    val linkColor = MaterialTheme.colorScheme.primary
+    val linkListener = remember(context) {
+        LinkInteractionListener { annotation ->
+            if (annotation is LinkAnnotation.Url) {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(annotation.url)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
+            }
+        }
+    }
+
     val segments = remember(text) { MarkdownSegmentParser.parse(text) }
     val thoughtSegment = remember(segments) {
         segments.filterIsInstance<ContentSegment.Thought>().firstOrNull()
@@ -352,8 +473,13 @@ fun MarkdownCodeText(
                     outputSegments.forEach { segment ->
                         when (segment) {
                             is ContentSegment.Prose -> {
-                                val styled = remember(segment.text) {
-                                    MarkdownSegmentParser.formatCleanProse(segment.text)
+                                val styled = remember(segment.text, sources, linkColor, linkListener) {
+                                    MarkdownSegmentParser.formatCleanProse(
+                                        input = segment.text,
+                                        sources = sources,
+                                        linkColor = linkColor,
+                                        linkListener = linkListener
+                                    )
                                 }
                                 if (styled.text.isNotBlank()) {
                                     Text(

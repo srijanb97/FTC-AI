@@ -379,12 +379,14 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                         badge = "A",
                         accent = SlotAColor,
                         slot = state.slotA,
+                        sources = state.webSources,
                         modifier = Modifier.weight(1f)
                     )
                     CompareOutputCard(
                         badge = "B",
                         accent = SlotBColor,
                         slot = state.slotB,
+                        sources = state.webSources,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -393,12 +395,14 @@ fun CompareScreen(viewModel: LocalSideViewModel) {
                     badge = "A",
                     accent = SlotAColor,
                     slot = state.slotA,
+                    sources = state.webSources,
                     modifier = Modifier.fillMaxWidth()
                 )
                 CompareOutputCard(
                     badge = "B",
                     accent = SlotBColor,
                     slot = state.slotB,
+                    sources = state.webSources,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -518,6 +522,7 @@ private fun CompareOutputCard(
     badge: String,
     accent: Color,
     slot: CompareSlotState,
+    sources: List<com.localside.ai.search.WebSource> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
@@ -617,11 +622,11 @@ private fun CompareOutputCard(
                             Text("Thinking...", style = MaterialTheme.typography.bodySmall)
                         }
                     } else {
-                        MarkdownCodeText(text = slot.output)
+                        MarkdownCodeText(text = slot.output, isStreaming = true, sources = sources)
                     }
                 }
                 CompareSlotPhase.DONE -> {
-                    MarkdownCodeText(text = slot.output.ifBlank { "(empty)" })
+                    MarkdownCodeText(text = slot.output.ifBlank { "(empty)" }, sources = sources)
                 }
                 CompareSlotPhase.ERROR -> {
                     Text(

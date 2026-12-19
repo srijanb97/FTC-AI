@@ -382,4 +382,39 @@ class LocalSideCoreTests {
             e.stripLeadingAssistantPrefix("Neo is the main protagonist of The Matrix.")
         )
     }
+
+    @Test
+    fun formatsClickableWebCitationsMarkdownLinksAndBareUrls() {
+        val sources = listOf(
+            com.localside.ai.search.WebSource("Paris Guide", "https://en.wikivoyage.org/wiki/Paris", "Eat in Le Marais", "en.wikivoyage.org"),
+            com.localside.ai.search.WebSource("Eater Paris", "https://www.eater.com/paris", "Best bistros", "eater.com")
+        )
+        val styledWithSources = MarkdownSegmentParser.formatCleanProse(
+            input = "Try Septime [1, 2] or visit [Louvre](https://www.louvre.fr) and https://example.org/info.",
+            sources = sources
+        )
+        val links = styledWithSources.getLinkAnnotations(0, styledWithSources.length)
+            .mapNotNull { (it.item as? androidx.compose.ui.text.LinkAnnotation.Url)?.url }
+
+        assertEquals(
+            listOf(
+                "https://en.wikivoyage.org/wiki/Paris",
+                "https://www.eater.com/paris",
+                "https://www.louvre.fr",
+                "https://example.org/info"
+            ),
+            links
+        )
+        assertTrue(styledWithSources.text.contains("Louvre"))
+        assertFalse(styledWithSources.text.contains("[Louvre]("))
+
+        // When offline (no web sources), [1] must NOT become a web link
+        val styledOffline = MarkdownSegmentParser.formatCleanProse(
+            input = "Array index arr[1] and https://example.org/docs.",
+            sources = emptyList()
+        )
+        val offlineLinks = styledOffline.getLinkAnnotations(0, styledOffline.length)
+            .mapNotNull { (it.item as? androidx.compose.ui.text.LinkAnnotation.Url)?.url }
+        assertEquals(listOf("https://example.org/docs"), offlineLinks)
+    }
 }

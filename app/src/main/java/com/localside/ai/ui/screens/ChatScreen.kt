@@ -703,7 +703,8 @@ private fun ChatBubble(message: ChatMessageEntity) {
 
                 MarkdownCodeText(
                     text = message.content,
-                    textColor = MaterialTheme.colorScheme.onSurface
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    sources = sources
                 )
 
                 if (sources.isNotEmpty()) {
@@ -765,7 +766,7 @@ private fun StreamingAssistantBubble(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                MarkdownCodeText(text = text, isStreaming = true)
+                MarkdownCodeText(text = text, isStreaming = true, sources = sources)
             }
         }
     }
