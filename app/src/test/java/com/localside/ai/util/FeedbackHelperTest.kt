@@ -29,6 +29,7 @@ class FeedbackHelperTest {
             "https://play.google.com/store/apps/details?id=com.localside.ai",
             FeedbackHelper.buildPlayStoreWebUrl("com.localside.ai.debug")
         )
+        assertEquals("srijanb1997@gmail.com", FeedbackHelper.SUPPORT_EMAIL)
     }
 
     @Test

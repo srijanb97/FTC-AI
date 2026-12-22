@@ -1,8 +1,9 @@
 # Privacy Policy for Neo
 
-**Last Updated:** December 19, 2026  
+**Last Updated:** December 22, 2026  
 **App Name:** Neo (`com.localside.ai`)  
-**Developer:** Srijan B. (`https://github.com/srijanb97/FTC-AI`)
+**Developer:** Srijan B. (`https://github.com/srijanb97/FTC-AI`)  
+**Support Email:** srijanb1997@gmail.com
 
 Neo is built with a strict **privacy-first, offline-first** architecture. We do **not** operate backend servers that collect, log, store, sell, or share your personal data.
 
@@ -55,5 +56,5 @@ Neo is not directed to children under 13 and does not knowingly collect personal
 ## 5. Changes & Contact
 
 If we update this Privacy Policy, the revised version will be posted at this URL with an updated date.  
-For privacy questions or feedback, please open an issue at:  
+For privacy questions, support, or feedback, contact us at **srijanb1997@gmail.com** or open an issue at:  
 https://github.com/srijanb97/FTC-AI/issues

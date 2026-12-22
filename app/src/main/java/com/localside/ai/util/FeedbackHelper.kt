@@ -80,6 +80,7 @@ data class DeviceDiagnostics(
  */
 object FeedbackHelper {
     const val GITHUB_REPO_URL = "https://github.com/srijanb97/FTC-AI"
+    const val SUPPORT_EMAIL = "srijanb1997@gmail.com"
     const val RELEASE_PACKAGE_ID = "com.localside.ai"
     const val MIN_REPLIES_FOR_AUTO_REVIEW = 5
     const val REVIEW_PROMPT_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L // 30 days
@@ -265,6 +266,7 @@ object FeedbackHelper {
         val body = buildFormattedFeedbackBody(category, message, diagnostics, includeDiagnostics)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL))
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, body)
         }
