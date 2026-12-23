@@ -21,8 +21,8 @@ android {
         applicationId = "com.localside.ai"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.3.5"
+        versionCode = 26
+        versionName = "1.3.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

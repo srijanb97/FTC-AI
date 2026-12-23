@@ -1070,7 +1070,7 @@ class LocalInferenceEngine(
         const val MAX_IMAGES_PER_CONVERSATION = 4
         const val DEFAULT_SYSTEM_PROMPT =
             "You are a concise, accurate, on-device assistant named Neo. Answer directly without starting your response with your name or role label. " +
-                "Format code clearly with fenced markdown blocks."
+                "Format code clearly inside fenced markdown blocks with the language tag on its own line."
 
         private val CLOSED_THOUGHT_PATTERNS = listOf(
             Regex("""<\|channel>thought\b\s*(.*?)<channel\|>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),

@@ -4,10 +4,11 @@
 
 ---
 
-## Core Capabilities (`v1.3.5`)
+## Core Capabilities (`v1.3.6`)
 
 - **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
 - **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet (`srijanb1997@gmail.com`), and 1-tap copy.
+- **Universal Code Block Formatting & Syntax Highlighting (`CodeBlockFormatter`)**: Normalizes unfenced/malformed code outputs from small quantized models (e.g. `python printf("xyz")`, inline/single-line fences, missing-newline fences, `~~~` fences, standalone language labels) into Google-Docs/AI-style theme-aware code cards (soft slate `#F6F8FA` in light mode, obsidian `#0D1017` in dark mode) with language icon header, Copy pill, and fast single-pass syntax highlighting.
 - **Native Offline LaTeX Math Rendering (`LatexMathRenderer`)**: Zero-WebView Jetpack Compose LaTeX AST parser & renderer for display equations (`$$...$$`, `\[...\]`) and inline math (`$...$`, `\(...\)`) with stacked fractions, crisp fraction bars, superscripts/subscripts, radicals, integrals, Greek letters, matrices, currency protection (`$100`), and clean Unicode copy output at 60fps during live streaming.
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales Neo Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
 - **Neo Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), clickable inline `[1]` `[2]` citations & links, and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
@@ -23,6 +24,10 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.6` (`versionCode 26` — 2026-12-23) — Universal Code Block Formatting & Syntax Highlighting
+- **Universal Code Fence & Naked-Code Normalizer (`CodeBlockNormalizer`)**: Automatically promotes unfenced or malformed code from small quantized models (like Qwen 3 0.6B outputting `python printf("xyz")`, single-line/mid-line fences, missing-newline fences, `~~~` fences, or standalone language label lines) into clean code cards with strict false-positive protection on normal prose.
+- **Google-Docs / AI-Style Themed Code Cards & Syntax Highlighting (`CodeSyntaxHighlighter`, `CodeBlockCard`)**: Added light/dark theme-aware code surfaces (`#F6F8FA` with crisp border in light mode, `#0D1017` in dark mode), language icon header, Copy/Copied pill, and fast single-pass syntax coloring for keywords, strings, numbers, function calls, directives, and comments.
 
 ### `v1.3.5` (`versionCode 25` — 2026-12-23) — Android ICU Regex Hotfix for LaTeX Math Blocks
 - **Fixed Startup Crash on Saved Math Chats (`LatexMathRenderer`)**: Replaced an Android-ICU-incompatible regex containing unescaped `}` in `unwrapAlignEnvironment` with pure Kotlin string matching, escaped `\{\}` in `MATH_SIGNAL_REGEX`, and added a defensive `runCatching` fallback in `MathBlockCard`.
@@ -129,7 +134,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (43 tests across Core, Math, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
+# Run JVM unit tests (46 tests across Core, Math, Code Formatter, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK

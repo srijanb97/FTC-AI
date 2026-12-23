@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -57,7 +59,12 @@ import androidx.compose.ui.unit.sp
 import com.localside.ai.engine.LocalInferenceEngine
 import com.localside.ai.search.WebSource
 import com.localside.ai.ui.theme.CodeBgDark
+import com.localside.ai.ui.theme.CodeBgLight
+import com.localside.ai.ui.theme.CodeBorderDark
+import com.localside.ai.ui.theme.CodeBorderLight
 import com.localside.ai.ui.theme.CodeHeaderDark
+import com.localside.ai.ui.theme.CodeHeaderLight
+import com.localside.ai.ui.theme.CodeTextDark
 import com.localside.ai.ui.theme.CodeTextLight
 import com.localside.ai.ui.theme.GoogleSansCodeFamily
 import kotlinx.coroutines.delay
@@ -120,7 +127,8 @@ object MarkdownSegmentParser {
             return segments
         }
 
-        val lines = remainder.lines()
+        val normalizedRemainder = CodeBlockNormalizer.normalizeCodeFences(remainder)
+        val lines = normalizedRemainder.lines()
         val proseBuffer = StringBuilder()
         val codeBuffer = StringBuilder()
         val mathBuffer = StringBuilder()
@@ -783,6 +791,22 @@ private fun CollapsibleThoughtBlock(
 private fun CodeBlockCard(language: String, code: String) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    val cardBg = if (isDark) CodeBgDark else CodeBgLight
+    val headerBg = if (isDark) CodeHeaderDark else CodeHeaderLight
+    val borderColor = if (isDark) CodeBorderDark else CodeBorderLight
+    val baseTextColor = if (isDark) CodeTextLight else CodeTextDark
+    val headerTextColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
+    val copySuccessColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+
+    val highlightedCode = remember(code, language, isDark) {
+        runCatching {
+            CodeSyntaxHighlighter.highlight(code = code, language = language, isDark = isDark)
+        }.getOrElse {
+            AnnotatedString(code)
+        }
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -795,49 +819,73 @@ private fun CodeBlockCard(language: String, code: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp)),
-        color = CodeBgDark,
+        shape = RoundedCornerShape(10.dp),
+        color = cardBg,
+        border = BorderStroke(if (isDark) 0.8.dp else 1.dp, borderColor),
         tonalElevation = 0.dp
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(CodeHeaderDark)
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .background(headerBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = language.lowercase(),
-                    color = Color(0xFF94A3B8),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GoogleSansCodeFamily)
-                )
-                IconButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    },
-                    modifier = Modifier.size(26.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Code,
+                        contentDescription = null,
+                        tint = headerTextColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = language.lowercase().ifBlank { "code" },
+                        color = headerTextColor,
+                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = GoogleSansCodeFamily)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Icon(
                         imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
                         contentDescription = "Copy code",
-                        tint = if (copied) Color(0xFF34D399) else Color(0xFFCBD5E1),
-                        modifier = Modifier.size(15.dp)
+                        tint = if (copied) copySuccessColor else headerTextColor,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        color = if (copied) copySuccessColor else headerTextColor,
+                        style = MaterialTheme.typography.labelSmall
                     )
                 }
             }
+            HorizontalDivider(thickness = 0.7.dp, color = borderColor)
             Text(
-                text = code,
-                color = CodeTextLight,
+                text = highlightedCode,
+                color = baseTextColor,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = GoogleSansCodeFamily,
-                    lineHeight = 18.sp
+                    lineHeight = 19.sp
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(12.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             )
         }
     }
