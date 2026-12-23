@@ -65,6 +65,7 @@ import kotlinx.coroutines.delay
 sealed interface ContentSegment {
     data class Thought(val text: String) : ContentSegment
     data class Prose(val text: String) : ContentSegment
+    data class MathBlock(val latex: String) : ContentSegment
     data class CodeBlock(val language: String, val code: String) : ContentSegment
 }
 
@@ -87,7 +88,7 @@ object MarkdownSegmentParser {
 
     /**
      * Converts raw markdown prose (outside fenced code blocks) into clean readable plain text
-     * with zero raw `**`, `__`, or `#` heading markers — safe both during live streaming and on copy.
+     * with zero raw `**`, `__`, `#`, or raw LaTeX markers — safe both during live streaming and on copy.
      */
     fun toCleanPlainText(raw: String): String {
         if (raw.isEmpty()) return ""
@@ -98,6 +99,7 @@ object MarkdownSegmentParser {
                 when (seg) {
                     is ContentSegment.Thought -> Unit
                     is ContentSegment.CodeBlock -> append(seg.code)
+                    is ContentSegment.MathBlock -> append(LatexMathParser.toPlainUnicode(seg.latex))
                     is ContentSegment.Prose -> append(formatCleanProse(seg.text).text)
                 }
             }
@@ -121,8 +123,11 @@ object MarkdownSegmentParser {
         val lines = remainder.lines()
         val proseBuffer = StringBuilder()
         val codeBuffer = StringBuilder()
+        val mathBuffer = StringBuilder()
         var inCode = false
         var codeLang = ""
+        var inMathBlock = false
+        var mathCloseDelim = "$$"
 
         fun flushProse() {
             val text = proseBuffer.toString().trim('\n')
@@ -141,28 +146,105 @@ object MarkdownSegmentParser {
             codeLang = ""
         }
 
+        fun flushMath() {
+            val latex = mathBuffer.toString().trim()
+            if (latex.isNotEmpty()) {
+                segments += ContentSegment.MathBlock(latex)
+            }
+            mathBuffer.clear()
+        }
+
         for (line in lines) {
-            val trimmed = line.trimStart()
-            if (trimmed.startsWith("```")) {
+            val trimmed = line.trim()
+            val trimmedStart = line.trimStart()
+
+            if (!inMathBlock && trimmedStart.startsWith("```")) {
                 if (!inCode) {
                     flushProse()
                     inCode = true
-                    codeLang = trimmed.removePrefix("```").trim()
+                    codeLang = trimmedStart.removePrefix("```").trim()
                 } else {
                     flushCode()
                     inCode = false
                 }
-            } else if (inCode) {
-                codeBuffer.append(line).append('\n')
-            } else {
-                proseBuffer.append(line).append('\n')
+                continue
             }
+
+            if (inCode) {
+                codeBuffer.append(line).append('\n')
+                continue
+            }
+
+            if (inMathBlock) {
+                val closeIdx = line.indexOf(mathCloseDelim)
+                if (closeIdx >= 0) {
+                    val before = line.substring(0, closeIdx)
+                    if (before.isNotBlank()) {
+                        mathBuffer.append(before).append('\n')
+                    }
+                    flushMath()
+                    inMathBlock = false
+                    val after = line.substring(closeIdx + mathCloseDelim.length).trim()
+                    if (after.isNotEmpty()) {
+                        proseBuffer.append(after).append('\n')
+                    }
+                } else {
+                    mathBuffer.append(line).append('\n')
+                }
+                continue
+            }
+
+            // Single-line display math: $$...$$
+            if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
+                flushProse()
+                val inner = trimmed.removePrefix("$$").removeSuffix("$$").trim()
+                if (inner.isNotEmpty()) {
+                    segments += ContentSegment.MathBlock(inner)
+                }
+                continue
+            }
+
+            // Single-line display math: \[...\]
+            if (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4) {
+                flushProse()
+                val inner = trimmed.removePrefix("\\[").removeSuffix("\\]").trim()
+                if (inner.isNotEmpty()) {
+                    segments += ContentSegment.MathBlock(inner)
+                }
+                continue
+            }
+
+            // Multi-line display math start: $$ ... (or bare $$)
+            if (trimmed.startsWith("$$")) {
+                flushProse()
+                inMathBlock = true
+                mathCloseDelim = "$$"
+                val firstBody = trimmed.removePrefix("$$").trim()
+                if (firstBody.isNotEmpty()) {
+                    mathBuffer.append(firstBody).append('\n')
+                }
+                continue
+            }
+
+            // Multi-line display math start: \[ ... (or bare \[)
+            if (trimmed.startsWith("\\[")) {
+                flushProse()
+                inMathBlock = true
+                mathCloseDelim = "\\]"
+                val firstBody = trimmed.removePrefix("\\[").trim()
+                if (firstBody.isNotEmpty()) {
+                    mathBuffer.append(firstBody).append('\n')
+                }
+                continue
+            }
+
+            proseBuffer.append(line).append('\n')
         }
 
-        if (inCode) {
-            flushCode()
-        } else {
-            flushProse()
+        when {
+            inCode -> flushCode()
+            inMathBlock -> flushMath()
+            else -> flushProse()
         }
         return segments
     }
@@ -363,6 +445,75 @@ object MarkdownSegmentParser {
                     }
                 }
 
+                // Escaped dollar sign (\$) -> literal '$'
+                sanitized.startsWith("\\$", i) -> {
+                    append('$')
+                    i += 2
+                }
+
+                // Inline LaTeX: \( ... \)
+                sanitized.startsWith("\\(", i) -> {
+                    val end = sanitized.indexOf("\\)", i + 2)
+                    if (end > i + 2) {
+                        append(
+                            LatexMathParser.toInlineAnnotatedString(
+                                latex = sanitized.substring(i + 2, end),
+                                baseBold = defaultBold
+                            )
+                        )
+                        i = end + 2
+                    } else {
+                        val partial = sanitized.substring(i + 2)
+                        if (partial.isNotEmpty()) {
+                            append(LatexMathParser.toInlineAnnotatedString(partial, baseBold = defaultBold))
+                        }
+                        i = len
+                    }
+                }
+
+                // Inline double-dollar math: $$ ... $$ inside a prose line
+                sanitized.startsWith("$$", i) -> {
+                    val end = sanitized.indexOf("$$", i + 2)
+                    if (end > i + 2) {
+                        append(
+                            LatexMathParser.toInlineAnnotatedString(
+                                latex = sanitized.substring(i + 2, end),
+                                baseBold = defaultBold
+                            )
+                        )
+                        i = end + 2
+                    } else {
+                        val partial = sanitized.substring(i + 2).trimEnd('$')
+                        if (partial.isNotEmpty()) {
+                            append(LatexMathParser.toInlineAnnotatedString(partial, baseBold = defaultBold))
+                        }
+                        i = len
+                    }
+                }
+
+                // Inline single-dollar math: $ ... $ (preserving prices like $100 or $5 to $10)
+                sanitized[i] == '$' -> {
+                    val end = findClosingSingleDollar(sanitized, i + 1)
+                    if (end > i + 1) {
+                        val candidate = sanitized.substring(i + 1, end)
+                        if (LatexMathParser.isLikelyInlineMath(candidate)) {
+                            append(
+                                LatexMathParser.toInlineAnnotatedString(
+                                    latex = candidate,
+                                    baseBold = defaultBold
+                                )
+                            )
+                            i = end + 1
+                        } else {
+                            append('$')
+                            i++
+                        }
+                    } else {
+                        append('$')
+                        i++
+                    }
+                }
+
                 // Inline code (`code`) or streaming unclosed `code
                 sanitized[i] == '`' -> {
                     val end = sanitized.indexOf('`', i + 1)
@@ -417,6 +568,26 @@ object MarkdownSegmentParser {
                 }
             }
         }
+    }
+
+    private fun findClosingSingleDollar(text: String, startIndex: Int): Int {
+        var idx = startIndex
+        while (idx < text.length) {
+            if (text[idx] == '\\' && idx + 1 < text.length) {
+                idx += 2
+                continue
+            }
+            if (text[idx] == '$') {
+                // Skip accidental "$$" inside a single-dollar scan
+                if (idx + 1 < text.length && text[idx + 1] == '$') {
+                    idx += 2
+                    continue
+                }
+                return idx
+            }
+            idx++
+        }
+        return -1
     }
 }
 
@@ -488,6 +659,12 @@ fun MarkdownCodeText(
                                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
                                     )
                                 }
+                            }
+                            is ContentSegment.MathBlock -> {
+                                MathBlockCard(
+                                    latex = segment.latex,
+                                    textColor = textColor
+                                )
                             }
                             is ContentSegment.CodeBlock -> {
                                 CodeBlockCard(

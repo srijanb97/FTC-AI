@@ -4,10 +4,11 @@
 
 ---
 
-## Core Capabilities (`v1.3.3`)
+## Core Capabilities (`v1.3.4`)
 
 - **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
-- **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet, and 1-tap copy.
+- **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet (`srijanb1997@gmail.com`), and 1-tap copy.
+- **Native Offline LaTeX Math Rendering (`LatexMathRenderer`)**: Zero-WebView Jetpack Compose LaTeX AST parser & renderer for display equations (`$$...$$`, `\[...\]`) and inline math (`$...$`, `\(...\)`) with stacked fractions, crisp fraction bars, superscripts/subscripts, radicals, integrals, Greek letters, matrices, currency protection (`$100`), and clean Unicode copy output at 60fps during live streaming.
 - **Adaptive Context Window Sizing (`AdaptiveContextPlanner`)**: Probes each `.litertlm` bundle's `ModelInfo.maxContextTokens()` and `isDynamicContext()` alongside live Android free RAM (`ActivityManager.MemoryInfo`) and workload demand. Starts lean (`2K`–`4K`) for fast loading, auto-expands upward (`4K → 8K → 16K`) on dynamic models before ever compacting, steps down gracefully (`16K → 8K → 4K → 2K`) on GPU memory limits, protects fixed AOT Tensor NPU graphs, scales Neo Search & PDF budgets proportionally, and shows live `tokens/window↗` status in the Chat header.
 - **Neo Search (DonSeTch-Inspired Multi-Engine Search & Deep Reader)**: Zero-key parallel search fusion across **DuckDuckGo HTML Lite**, **Bing RSS**, **Wikivoyage**, **Wikipedia**, **StackOverflow**, **GitHub**, and live World News RSS (**BBC World**, **Al Jazeera**, **NPR**, **Google News**) merged via **Reciprocal Rank Fusion (RRF) + BM25+**. Includes `HtmlBlockExtractor` (section headings, lists, HTML tables, `<pre><code>`, JSON-LD + BM25+ passage focus), a 20-minute local LRU cache with per-host learning (`SearchHostMemory`), sandboxed off-screen `WebViewPageRenderer` for legitimate JS SPA shells (strictly skipping CAPTCHAs/bot walls/paywalls), clickable inline `[1]` `[2]` citations & links, and optional BYOK **Tavily**, **Brave Search**, and **SearXNG** keys in Settings.
 - **Persistent In-Chat Memory & Local Memory Bank**: Warm KV-cache preservation across turns, SQLite conversation hydration across restarts/tab switches, always-on multimodal recent-photo recall & visual re-grounding across warm/compacted/expanded/retry turns (*"translate it again"*, *"in English"*, *"not proper, retry"*), and a local cross-chat **Memory Bank** (say *"Remember that..."* or manage saved facts in Settings).
@@ -22,6 +23,10 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.4` (`versionCode 24` — 2026-12-23) — Native Offline LaTeX Math Renderer
+- **Display & Inline LaTeX Math Rendering (`LatexMathRenderer`, `MarkdownCodeText`)**: Added a zero-WebView Jetpack Compose LaTeX AST parser & renderer supporting `$$...$$`, `\[...\]`, `$...$`, and `\(...\)` — rendering real stacked fractions with crisp fraction bars, superscripts/subscripts (`x¹⁺¹`, `C₁`, `dx³`), radicals (`\sqrt`), integrals/summations (`∫`, `∑`, `∏`), Greek letters, accents (`\hat`, `\bar`, `\vec`), aligned multi-line equations, and matrices smoothly at 60fps during live streaming.
+- **Currency Protection & Clean Copy**: Preserves literal prices like `$100` or `$5 and $10`, keeps LaTeX verbatim inside fenced code blocks, and converts equations to clean Unicode math when copied.
 
 ### `v1.3.3` (`versionCode 23` — 2026-12-19) — Reliable Multimodal Image Follow-Up Memory
 - **Always Re-Ground Recent Images on Vision Follow-Ups**: Removed the `!wasSessionWarmBeforeLoad` gate that skipped re-attaching recent chat images during warm sessions, compaction, and adaptive context expansion — preventing small on-device VLMs (like Gemma 4 with 512-token local sliding-window attention) from losing visual context and asking for the source/image again.
@@ -121,7 +126,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (40 tests across Core, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
+# Run JVM unit tests (43 tests across Core, Math, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK
