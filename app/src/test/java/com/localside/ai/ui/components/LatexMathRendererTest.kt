@@ -89,6 +89,13 @@ class LatexMathRendererTest {
         val matrix = LatexMathParser.toPlainUnicode("""\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}""")
         assertEquals("(1, 2; 3, 4)", matrix)
 
+        val aligned = LatexMathParser.splitDisplayLines(
+            """\begin{aligned} y' &= 12x^2 + 12x + 3 \\ y &= 4x^3 + 6x^2 + 3x + 2 \end{aligned}"""
+        )
+        assertEquals(2, aligned.size)
+        assertTrue(aligned[0].contains("12x^2"))
+        assertTrue(aligned[1].contains("4x^3"))
+
         // Streaming unclosed display math block should not leak raw $$
         val streaming = "Solving:\n$$\n\\frac{a}{b"
         val streamSegs = MarkdownSegmentParser.parse(streaming)

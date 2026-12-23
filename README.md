@@ -4,7 +4,7 @@
 
 ---
 
-## Core Capabilities (`v1.3.4`)
+## Core Capabilities (`v1.3.5`)
 
 - **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
 - **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet (`srijanb1997@gmail.com`), and 1-tap copy.
@@ -23,6 +23,9 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.5` (`versionCode 25` — 2026-12-23) — Android ICU Regex Hotfix for LaTeX Math Blocks
+- **Fixed Startup Crash on Saved Math Chats (`LatexMathRenderer`)**: Replaced an Android-ICU-incompatible regex containing unescaped `}` in `unwrapAlignEnvironment` with pure Kotlin string matching, escaped `\{\}` in `MATH_SIGNAL_REGEX`, and added a defensive `runCatching` fallback in `MathBlockCard`.
 
 ### `v1.3.4` (`versionCode 24` — 2026-12-23) — Native Offline LaTeX Math Renderer
 - **Display & Inline LaTeX Math Rendering (`LatexMathRenderer`, `MarkdownCodeText`)**: Added a zero-WebView Jetpack Compose LaTeX AST parser & renderer supporting `$$...$$`, `\[...\]`, `$...$`, and `\(...\)` — rendering real stacked fractions with crisp fraction bars, superscripts/subscripts (`x¹⁺¹`, `C₁`, `dx³`), radicals (`\sqrt`), integrals/summations (`∫`, `∑`, `∏`), Greek letters, accents (`\hat`, `\bar`, `\vec`), aligned multi-line equations, and matrices smoothly at 60fps during live streaming.

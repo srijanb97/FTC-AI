@@ -260,7 +260,12 @@ object LatexMathParser {
         ' ' to ' '
     )
 
-    private val MATH_SIGNAL_REGEX = Regex("""[=+\-*/^_\\<>()\[\]{}α-ωΑ-Ω∫∑∏√±≤≥≠≈∞∂∇]|[a-zA-Z]""")
+    private val MATH_SIGNAL_REGEX = Regex("""[=+\-*/^_\\<>()\[\]\{\}α-ωΑ-Ω∫∑∏√±≤≥≠≈∞∂∇]|[a-zA-Z]""")
+    private val PLAIN_PRICE_REGEX = Regex("""^\d[\d,.]*(\s+[a-zA-Z]{2,}.*)?$""")
+    private val ALIGN_ENV_NAMES = setOf(
+        "aligned", "align", "align*", "gather", "gather*",
+        "equation", "equation*", "eqnarray", "eqnarray*", "split"
+    )
 
     /**
      * Heuristic guard so currency expressions like `$100` or `$5 and $10` are NEVER mistaken for
@@ -273,7 +278,7 @@ object LatexMathParser {
 
         // Reject plain prose or currency fragments like "5 and 10" or "20.50 per month"
         if (candidate.first().isDigit()) {
-            val looksLikePlainPrice = Regex("""^\d[\d,.]*(\s+[a-zA-Z]{2,}.*)?$""").matches(candidate)
+            val looksLikePlainPrice = PLAIN_PRICE_REGEX.matches(candidate)
             if (looksLikePlainPrice && !candidate.contains('\\') && !candidate.any { it in "=+-*/^_<>" }) {
                 return false
             }
@@ -323,14 +328,16 @@ object LatexMathParser {
     }
 
     private fun unwrapAlignEnvironment(raw: String): String {
-        val envRegex = Regex(
-            """^\\begin\{(aligned|align\*?|gather\*?|equation\*?|eqnarray\*?|split)}\s*(.*?)\s*\\end\{\1}$""",
-            setOf(RegexOption.DOT_MATCHES_ALL)
-        )
-        val match = envRegex.matchEntire(raw)
-        val body = match?.groupValues?.get(2) ?: raw
+        if (!raw.startsWith("\\begin{")) return raw
+        val closeBrace = raw.indexOf('}', startIndex = 7)
+        if (closeBrace <= 7) return raw
+        val envName = raw.substring(7, closeBrace)
+        if (envName !in ALIGN_ENV_NAMES) return raw
+        val endTag = "\\end{$envName}"
+        if (!raw.endsWith(endTag)) return raw
+        val body = raw.substring(closeBrace + 1, raw.length - endTag.length).trim()
         // Alignment tab '&' outside matrix environments simply separates terms visually
-        return if (match != null) body.replace("&", " ") else body
+        return body.replace("&", " ")
     }
 
     /**
@@ -910,7 +917,11 @@ fun MathBlockCard(
     modifier: Modifier = Modifier
 ) {
     val parsedLines = remember(latex) {
-        LatexMathParser.splitDisplayLines(latex).map { LatexMathParser.parse(it) }
+        runCatching {
+            LatexMathParser.splitDisplayLines(latex).map { LatexMathParser.parse(it) }
+        }.getOrElse {
+            listOf(MathNode.Text(latex.trim()))
+        }
     }
     if (parsedLines.isEmpty()) return
 
@@ -1004,8 +1015,8 @@ private fun MathNodeView(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .width(IntrinsicSize.Max)
                     .padding(horizontal = 3.dp)
+                    .width(IntrinsicSize.Max)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
