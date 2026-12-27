@@ -4,7 +4,7 @@
 
 ---
 
-## Core Capabilities (`v1.3.6`)
+## Core Capabilities (`v1.3.7`)
 
 - **Play Store Launch Ready**: Includes [PRIVACY_POLICY.md](PRIVACY_POLICY.md), [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md), hardened R8/ProGuard rules, `keystore.properties` release signing support for `./gradlew bundleRelease`, and `512×512` icon + `1024×500` feature graphic in `play_store_assets/`.
 - **Play Store Feedback & In-App Review (`FeedbackHelper`, `FeedbackBottomSheet`)**: Integrates the official **Google Play In-App Review API (`review-ktx:2.0.2`)** with respectful auto-prompting after 5+ completed replies (30-day cooldown) and Play Store listing fallback, plus a dedicated **Settings → Feedback & Reviews** section with categorized feedback (`Bug`, `Feature`, `Model / Speed`, `General`), opt-in anonymized device diagnostics (zero chat data), pre-filled GitHub issue submission, Email/Share sheet (`srijanb1997@gmail.com`), and 1-tap copy.
@@ -24,6 +24,9 @@
 ---
 
 ## Version History & Release Notes
+
+### `v1.3.7` (`versionCode 27` — 2026-12-27) — Pixel 10a (Tensor G4) Hardware Detection Fix
+- **Accurate SoC-First Tensor Detection (`DeviceHardwareProfile`)**: Prioritized `Build.SOC_MODEL` and exact device codenames (`stallion` / `Tensor G4` / `Pixel 10a`) over broad `"pixel 10"` model-name matching so **Pixel 10a** (Tensor G4 + Mali GPU) never surfaces incompatible AOT Tensor G5/G6 NPU bundles and instead recommends **Gemma 4 E2B (Universal)** on GPU/CPU, while keeping Pixel 10 (`frankel`, `blazer`, `mustang`, `rango`) and Pixel 11 (`cubs`, `grizzly`, `kodiak`, `yogi`) NPU detection exact.
 
 ### `v1.3.6` (`versionCode 26` — 2026-12-23) — Universal Code Block Formatting & Syntax Highlighting
 - **Universal Code Fence & Naked-Code Normalizer (`CodeBlockNormalizer`)**: Automatically promotes unfenced or malformed code from small quantized models (like Qwen 3 0.6B outputting `python printf("xyz")`, single-line/mid-line fences, missing-newline fences, `~~~` fences, or standalone language label lines) into clean code cards with strict false-positive protection on normal prose.
@@ -134,7 +137,7 @@
 ## Build & Test
 
 ```bash
-# Run JVM unit tests (46 tests across Core, Math, Code Formatter, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
+# Run JVM unit tests (47 tests across Core, Math, Code Formatter, Neo Search, Adaptive Context, Audio, Document RAG & Feedback)
 ./gradlew testDebugUnitTest
 
 # Build debug APK

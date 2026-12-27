@@ -94,6 +94,41 @@ class LocalSideCoreTests {
     }
 
     @Test
+    fun pixel10aTensorG4HidesNpuBundlesAndUsesUniversalGpuWhilePixel10KeepsTensorG5Npu() {
+        val pixel10a = DeviceHardwareProfile.classify(
+            manufacturer = "Google",
+            model = "Pixel 10a",
+            device = "stallion",
+            hardware = "stallion",
+            socManufacturer = "Google",
+            socModel = "Tensor G4",
+            totalRamGb = 8.0
+        )
+        assertEquals(TensorGeneration.TENSOR_LEGACY, pixel10a.tensorGeneration)
+        assertFalse(pixel10a.supportsTensorNpu)
+        assertEquals(
+            listOf(ActiveBackend.GPU, ActiveBackend.CPU),
+            BackendSelector.resolveBackendOrder(false, pixel10a, BackendPreference.AUTO)
+        )
+        val catalog10a = ModelCatalog.defaultModelsFor(pixel10a)
+        assertTrue(catalog10a.none { it.isTensorNpuVariant })
+        assertTrue(catalog10a.any { it.id == "gemma-4-e2b-universal" && it.badgeText?.contains("Recommended") == true })
+
+        val pixel10 = DeviceHardwareProfile.classify(
+            manufacturer = "Google",
+            model = "Pixel 10",
+            device = "frankel",
+            hardware = "frankel",
+            socManufacturer = "Google",
+            socModel = "Tensor G5",
+            totalRamGb = 12.0
+        )
+        assertEquals(TensorGeneration.TENSOR_G5, pixel10.tensorGeneration)
+        assertTrue(pixel10.supportsTensorNpu)
+        assertTrue(ModelCatalog.defaultModelsFor(pixel10).any { it.id == "gemma-4-e2b-tensor-g5" })
+    }
+
+    @Test
     fun parsesMarkdownFencedCodeBlocksCleanly() {
         val raw = """
             Here is your Kotlin debounce helper:

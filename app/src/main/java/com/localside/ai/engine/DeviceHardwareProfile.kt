@@ -91,22 +91,42 @@ data class DeviceHardwareProfile(
             socModel: String,
             totalRamGb: Double
         ): DeviceHardwareProfile {
+            val socLower = "$socManufacturer $socModel $hardware".lowercase()
+            val deviceLower = device.trim().lowercase()
+            val modelLower = model.trim().lowercase()
             val combined = "$manufacturer $model $device $hardware $socManufacturer $socModel".lowercase()
 
+            val isLegacyTensorSoc = socLower.contains("tensor g4") ||
+                socLower.contains("tensor g3") ||
+                socLower.contains("tensor g2") ||
+                socLower.contains("zuma") ||
+                socLower.contains("cloudripper") ||
+                socLower.contains("gs101") ||
+                socLower.contains("gs201") ||
+                socLower.contains("gs301") ||
+                deviceLower in setOf("stallion", "tegu", "tokay", "caiman", "komodo", "comet") ||
+                modelLower.contains("pixel 10a")
+
             val tensorGen = when {
-                combined.contains("tensor g6") ||
-                    combined.contains("pixel 11") ||
-                    combined.contains("gs601") ||
-                    combined.contains("malibu") ||
-                    combined.contains("kodiak") -> TensorGeneration.TENSOR_G6
+                // 1. Authoritative SoC / codename check for legacy Tensor (including Pixel 10a on Tensor G4)
+                isLegacyTensorSoc -> TensorGeneration.TENSOR_LEGACY
 
-                combined.contains("tensor g5") ||
-                    combined.contains("pixel 10") ||
-                    combined.contains("laguna") ||
-                    combined.contains("frankel") ||
-                    combined.contains("blazer") ||
-                    combined.contains("mustang") -> TensorGeneration.TENSOR_G5
+                // 2. Tensor G6 (Pixel 11 / 11 Pro / 11 Pro XL / 11 Pro Fold)
+                socLower.contains("tensor g6") ||
+                    socLower.contains("gs601") ||
+                    socLower.contains("malibu") ||
+                    deviceLower in setOf("cubs", "grizzly", "kodiak", "yogi", "malibu") ||
+                    (modelLower.contains("pixel 11") && !modelLower.contains("pixel 11a")) ->
+                    TensorGeneration.TENSOR_G6
 
+                // 3. Tensor G5 (Pixel 10 / 10 Pro / 10 Pro XL / 10 Pro Fold — excluding Pixel 10a)
+                socLower.contains("tensor g5") ||
+                    socLower.contains("laguna") ||
+                    deviceLower in setOf("frankel", "blazer", "mustang", "rango", "laguna") ||
+                    (modelLower.contains("pixel 10") && !modelLower.contains("pixel 10a")) ->
+                    TensorGeneration.TENSOR_G5
+
+                // 4. Older Google Tensor / Pixel devices (GPU/CPU universal models)
                 combined.contains("tensor") ||
                     (manufacturer.equals("Google", ignoreCase = true) && combined.contains("pixel")) ->
                     TensorGeneration.TENSOR_LEGACY
