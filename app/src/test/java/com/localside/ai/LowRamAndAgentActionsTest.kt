@@ -215,4 +215,40 @@ class LowRamAndAgentActionsTest {
         )
         assertEquals(2L * 3_600_000L, delaySameDay)
     }
+
+    @Test
+    fun buildsClickableGoogleMapsWebUrlsAndHighlightsInlineMapsLinks() {
+        val searchUrl = AndroidAgentActionTools.buildGoogleMapsWebUrl("Howrah Metro Station", "search")
+        assertEquals("https://www.google.com/maps/search/?api=1&query=Howrah%20Metro%20Station", searchUrl)
+
+        val walkUrl = AndroidAgentActionTools.buildGoogleMapsWebUrl("Howrah Maidan Metro Station", "walking")
+        assertEquals(
+            "https://www.google.com/maps/dir/?api=1&destination=Howrah%20Maidan%20Metro%20Station&travelmode=walking",
+            walkUrl
+        )
+
+        val md = """
+            Here are the Google Maps links for the two closest stations in Howrah:
+            - **Howrah Metro Station** (beneath Howrah Railway Station): [Open in Google Maps]($searchUrl) *(or see the [Howrah Station listing](https://maps.google.com/?q=Howrah+Station) for rail complex entrances)*
+            - **Howrah Maidan Metro Station**: $walkUrl
+        """.trimIndent()
+
+        val styled = com.localside.ai.ui.components.MarkdownSegmentParser.formatCleanProse(md)
+        val links = styled.getLinkAnnotations(0, styled.length)
+            .mapNotNull { (it.item as? androidx.compose.ui.text.LinkAnnotation.Url)?.url }
+
+        assertEquals(
+            listOf(
+                searchUrl,
+                "https://maps.google.com/?q=Howrah+Station",
+                walkUrl
+            ),
+            links
+        )
+        assertTrue(styled.text.contains("Howrah Metro Station"))
+        assertTrue(styled.text.contains("Open in Google Maps"))
+        assertTrue(styled.text.contains("Howrah Station listing"))
+        // Bare Google Maps URL should be beautified rather than printing raw https://...
+        assertFalse(styled.text.contains("https://www.google.com/maps/dir"))
+    }
 }

@@ -130,28 +130,52 @@ class AndroidAgentActionTools(
     private fun executeOpenMaps(args: JsonObject): String {
         val query = args.get("query")?.asString?.trim().orEmpty()
         if (query.isEmpty()) return "Error: 'query' (destination or place name) is required."
-        val mode = args.get("mode")?.asString?.trim().orEmpty()
-        val uriString = buildMapsUri(query = query, mode = mode)
+        val mode = args.get("mode")?.asString?.trim().orEmpty().ifBlank { "search" }
+        val modeLower = mode.lowercase(Locale.US)
+        val explicitNav = modeLower in setOf("drive", "driving", "car", "walk", "walking", "bike", "bicycling", "cycling", "transit", "navigate", "directions")
+        val launchNow = args.get("launch_now")?.asBoolean ?: false
 
-        val primary = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val fallback = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(query)}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        val webSearchUrl = buildGoogleMapsWebUrl(query = query, mode = "search")
+        val webDirectionsUrl = buildGoogleMapsWebUrl(query = query, mode = if (explicitNav) modeLower else "directions")
 
-        return if (launchIntentSafe(primary) || launchIntentSafe(fallback)) {
-            val modeLabel = if (mode.isNotBlank() && !mode.equals("search", ignoreCase = true)) {
-                " ($mode directions)"
-            } else {
-                ""
+        var launchedNow = false
+        if (launchNow) {
+            val uriString = buildMapsUri(query = query, mode = mode)
+            val primary = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            "Opened Maps for \"$query\"$modeLabel."
+            val fallback = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse(if (explicitNav) webDirectionsUrl else webSearchUrl)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launchedNow = launchIntentSafe(primary) || launchIntentSafe(fallback)
+        }
+
+        val primaryLink = if (explicitNav) {
+            "[Directions in Google Maps]($webDirectionsUrl)"
         } else {
-            "Could not open Maps or a browser for \"$query\"."
+            "[Open in Google Maps]($webSearchUrl)"
+        }
+
+        return buildString {
+            appendLine("Place: $query")
+            appendLine("Primary link (include verbatim in your reply): $primaryLink")
+            if (!explicitNav) {
+                appendLine("Directions link (optional): [Get Directions]($webDirectionsUrl)")
+            }
+            if (launchNow) {
+                appendLine(
+                    if (launchedNow) "App status: Opened Google Maps directly on device."
+                    else "App status: Could not auto-launch Maps app; user can tap the link above."
+                )
+            } else {
+                appendLine("App status: Link generated (kept user in Neo chat).")
+            }
+            append(
+                "Reply format guide: Present each place as a clean bullet with **bold place name** + concise location context, followed by $primaryLink verbatim. End with a brief tip to tap the link for live routes."
+            )
         }
     }
 
@@ -262,8 +286,8 @@ class AndroidAgentActionTools(
             ),
             McpToolDefinition(
                 name = "open_maps",
-                description = "Open Google Maps / Maps app to search a place or start navigation directions.",
-                inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Place name, address, or destination"},"mode":{"type":"string","description":"'search' (default), 'driving', 'walking', 'bicycling', or 'transit'"}},"required":["query"]}"""
+                description = "Generate a clickable Google Maps link for a place, station, restaurant, or destination, and optionally launch the Maps app. Keep launch_now=false (default) when sharing links or listing places; set launch_now=true ONLY if the user explicitly asks to open Maps or start navigation immediately. Always include the returned [Open in Google Maps](url) markdown link verbatim in your answer.",
+                inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Place name, station, address, or destination"},"mode":{"type":"string","description":"'search' (default), 'driving', 'walking', 'bicycling', or 'transit'"},"launch_now":{"type":"boolean","description":"Set true ONLY to immediately launch the Maps app; keep false (default) to return clickable links in chat"}},"required":["query"]}"""
             ),
             McpToolDefinition(
                 name = "create_calendar_event",
@@ -346,6 +370,28 @@ class AndroidAgentActionTools(
                 "google.navigation:q=$encoded&mode=$navMode"
             } else {
                 "geo:0,0?q=$encoded"
+            }
+        }
+
+        /**
+         * Pure helper building a universal clickable https://www.google.com/maps/... link
+         * that opens directly in the Google Maps Android app (via App Links) or browser.
+         */
+        fun buildGoogleMapsWebUrl(query: String, mode: String = "search"): String {
+            val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+            return when (mode.trim().lowercase(Locale.US)) {
+                "drive", "driving", "car" ->
+                    "https://www.google.com/maps/dir/?api=1&destination=$encoded&travelmode=driving"
+                "walk", "walking" ->
+                    "https://www.google.com/maps/dir/?api=1&destination=$encoded&travelmode=walking"
+                "bike", "bicycling", "cycling" ->
+                    "https://www.google.com/maps/dir/?api=1&destination=$encoded&travelmode=bicycling"
+                "transit" ->
+                    "https://www.google.com/maps/dir/?api=1&destination=$encoded&travelmode=transit"
+                "navigate", "directions" ->
+                    "https://www.google.com/maps/dir/?api=1&destination=$encoded"
+                else ->
+                    "https://www.google.com/maps/search/?api=1&query=$encoded"
             }
         }
 

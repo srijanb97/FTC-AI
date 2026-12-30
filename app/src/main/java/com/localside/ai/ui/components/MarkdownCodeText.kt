@@ -331,6 +331,14 @@ object MarkdownSegmentParser {
                 textDecoration = TextDecoration.Underline
             )
         )
+        val mapsLinkStyle = TextLinkStyles(
+            style = SpanStyle(
+                color = linkColor,
+                fontWeight = FontWeight.SemiBold,
+                textDecoration = TextDecoration.Underline,
+                background = linkColor.copy(alpha = 0.16f)
+            )
+        )
         val citationLinkStyle = TextLinkStyles(
             style = SpanStyle(
                 color = linkColor,
@@ -346,8 +354,15 @@ object MarkdownSegmentParser {
                     val m = MARKDOWN_LINK_AT_START_REGEX.find(sanitized.substring(i))!!
                     val label = m.groupValues[1].trim()
                     val url = m.groupValues[2].trim()
-                    withLink(LinkAnnotation.Url(url = url, styles = urlLinkStyle, linkInteractionListener = linkListener)) {
-                        append(label)
+                    val isMaps = isGoogleMapsUrl(url)
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = url,
+                            styles = if (isMaps) mapsLinkStyle else urlLinkStyle,
+                            linkInteractionListener = linkListener
+                        )
+                    ) {
+                        if (isMaps) append("\u2009$label\u2009") else append(label)
                     }
                     i += m.value.length
                 }
@@ -388,14 +403,19 @@ object MarkdownSegmentParser {
                         rawUrl = rawUrl.dropLast(1)
                     }
                     if (rawUrl.length > 10) {
+                        val isMaps = isGoogleMapsUrl(rawUrl)
                         withLink(
                             LinkAnnotation.Url(
                                 url = rawUrl,
-                                styles = urlLinkStyle,
+                                styles = if (isMaps) mapsLinkStyle else urlLinkStyle,
                                 linkInteractionListener = linkListener
                             )
                         ) {
-                            append(rawUrl)
+                            if (isMaps) {
+                                append("\u2009Open in Google Maps\u2009")
+                            } else {
+                                append(rawUrl)
+                            }
                         }
                         i += rawUrl.length
                     } else {
@@ -557,7 +577,15 @@ object MarkdownSegmentParser {
                             } else {
                                 SpanStyle(fontStyle = FontStyle.Italic)
                             }
-                            withStyle(style) { append(sanitized.substring(i + 1, end)) }
+                            withStyle(style) {
+                                appendCleanInline(
+                                    line = sanitized.substring(i + 1, end),
+                                    defaultBold = defaultBold,
+                                    sources = sources,
+                                    linkColor = linkColor,
+                                    linkListener = linkListener
+                                )
+                            }
                             i = end + 1
                         } else {
                             // Unclosed streaming *italic — drop the leading '*'
@@ -576,6 +604,14 @@ object MarkdownSegmentParser {
                 }
             }
         }
+    }
+
+    internal fun isGoogleMapsUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.contains("google.com/maps") ||
+            lower.contains("maps.google.") ||
+            lower.contains("maps.app.goo.gl") ||
+            lower.contains("goo.gl/maps")
     }
 
     private fun findClosingSingleDollar(text: String, startIndex: Int): Int {
@@ -608,7 +644,8 @@ fun MarkdownCodeText(
     sources: List<WebSource> = emptyList()
 ) {
     val context = LocalContext.current
-    val linkColor = MaterialTheme.colorScheme.primary
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val linkColor = if (isDark) Color(0xFF60A5FA) else Color(0xFF1A73E8)
     val linkListener = remember(context) {
         LinkInteractionListener { annotation ->
             if (annotation is LinkAnnotation.Url) {
