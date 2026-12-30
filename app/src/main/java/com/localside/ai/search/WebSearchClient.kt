@@ -28,7 +28,11 @@ data class WebSource(
     val snippet: String,
     val domain: String,
     val publishedAt: String = "",
-    val pageExcerpt: String = ""
+    val pageExcerpt: String = "",
+    val imageUrl: String = "",
+    val subtitle: String = "",
+    val distanceLabel: String = "",
+    val isPlaceCard: Boolean = false
 )
 
 data class WebSearchResult(
@@ -57,6 +61,10 @@ object WebSourceSerializer {
                     put("snippet", s.snippet)
                     put("domain", s.domain)
                     if (s.publishedAt.isNotBlank()) put("publishedAt", s.publishedAt)
+                    if (s.imageUrl.isNotBlank()) put("imageUrl", s.imageUrl)
+                    if (s.subtitle.isNotBlank()) put("subtitle", s.subtitle)
+                    if (s.distanceLabel.isNotBlank()) put("distanceLabel", s.distanceLabel)
+                    if (s.isPlaceCard) put("isPlaceCard", true)
                 }
             )
         }
@@ -76,7 +84,11 @@ object WebSourceSerializer {
                             url = obj.optString("url"),
                             snippet = obj.optString("snippet"),
                             domain = obj.optString("domain"),
-                            publishedAt = obj.optString("publishedAt")
+                            publishedAt = obj.optString("publishedAt"),
+                            imageUrl = obj.optString("imageUrl"),
+                            subtitle = obj.optString("subtitle"),
+                            distanceLabel = obj.optString("distanceLabel"),
+                            isPlaceCard = obj.optBoolean("isPlaceCard", false)
                         )
                     )
                 }
@@ -411,16 +423,19 @@ class WebSearchClient(
         }
         if (pageTitle.isBlank()) return null
 
-        val extractUrl = "https://en.wikivoyage.org/w/api.php?action=query&prop=extracts&explaintext=1&titles=" +
+        val extractUrl = "https://en.wikivoyage.org/w/api.php?action=query&prop=extracts|pageimages&explaintext=1&piprop=thumbnail&pithumbsize=480&titles=" +
             URLEncoder.encode(pageTitle, "UTF-8") + "&format=json"
         val extractReq = Request.Builder().url(extractUrl).header("User-Agent", USER_AGENT).build()
-        val fullExtract = pageReaderClient.newCall(extractReq).execute().use { res ->
+        val (fullExtract, thumbUrl) = pageReaderClient.newCall(extractReq).execute().use { res ->
             if (!res.isSuccessful) return null
             val pages = JSONObject(res.body?.string().orEmpty())
                 .optJSONObject("query")
                 ?.optJSONObject("pages") ?: return null
             val firstKey = pages.keys().asSequence().firstOrNull() ?: return null
-            pages.optJSONObject(firstKey)?.optString("extract").orEmpty()
+            val pageObj = pages.optJSONObject(firstKey) ?: return null
+            val extract = pageObj.optString("extract").orEmpty()
+            val img = pageObj.optJSONObject("thumbnail")?.optString("source").orEmpty()
+            extract to img
         }
         if (fullExtract.isBlank()) return null
 
@@ -433,7 +448,8 @@ class WebSearchClient(
             url = pageUrl,
             snippet = "Curated guide for $pageTitle covering local places, food, history, and sights.",
             domain = "en.wikivoyage.org",
-            pageExcerpt = focusedSection
+            pageExcerpt = focusedSection,
+            imageUrl = if (HtmlBlockExtractor.isUsableCardImageUrl(thumbUrl)) thumbUrl else ""
         )
     }
 
@@ -442,23 +458,29 @@ class WebSearchClient(
         if (hits.isEmpty()) return emptyList()
 
         return hits.map { src ->
-            val excerpt = runCatching {
-                val url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=${MAX_EXCERPT_CHARS + 150}&titles=" +
+            val (excerpt, thumbUrl) = runCatching {
+                val url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages&explaintext=1&exchars=${MAX_EXCERPT_CHARS + 150}&piprop=thumbnail&pithumbsize=480&titles=" +
                     URLEncoder.encode(src.title, "UTF-8") + "&format=json"
                 val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
                 pageReaderClient.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) return@use ""
+                    if (!res.isSuccessful) return@use "" to ""
                     val pages = JSONObject(res.body?.string().orEmpty())
                         .optJSONObject("query")
-                        ?.optJSONObject("pages") ?: return@use ""
-                    val firstKey = pages.keys().asSequence().firstOrNull() ?: return@use ""
-                    pages.optJSONObject(firstKey)?.optString("extract").orEmpty()
+                        ?.optJSONObject("pages") ?: return@use "" to ""
+                    val firstKey = pages.keys().asSequence().firstOrNull() ?: return@use "" to ""
+                    val pageObj = pages.optJSONObject(firstKey) ?: return@use "" to ""
+                    val text = pageObj.optString("extract").orEmpty()
                         .replace(Regex("\\s+"), " ")
                         .trim()
                         .take(MAX_EXCERPT_CHARS)
+                    val img = pageObj.optJSONObject("thumbnail")?.optString("source").orEmpty()
+                    text to img
                 }
-            }.getOrDefault("")
-            if (excerpt.isNotBlank()) src.copy(pageExcerpt = excerpt) else src
+            }.getOrDefault("" to "")
+            src.copy(
+                pageExcerpt = if (excerpt.isNotBlank()) excerpt else src.pageExcerpt,
+                imageUrl = if (HtmlBlockExtractor.isUsableCardImageUrl(thumbUrl)) thumbUrl else src.imageUrl
+            )
         }
     }
 
@@ -753,22 +775,29 @@ class WebSearchClient(
 
         val fetchedByIndex = candidateIndices.map { idx ->
             async(Dispatchers.IO) {
+                var discoveredImage = ""
                 val excerpt = runCatching {
                     fetchFocusedPageExcerpt(
                         url = sources[idx].url,
                         focusQuery = focusQuery,
                         maxChars = MAX_EXCERPT_CHARS,
-                        webViewBudget = webViewBudget
+                        webViewBudget = webViewBudget,
+                        onImageFound = { img -> if (discoveredImage.isBlank()) discoveredImage = img }
                     )
                 }.getOrDefault("")
-                idx to excerpt
+                idx to (excerpt to discoveredImage)
             }
         }.awaitAll().toMap()
 
         sources.mapIndexed { idx, src ->
-            val excerpt = fetchedByIndex[idx].orEmpty()
-            if (excerpt.isNotBlank()) {
-                src.copy(pageExcerpt = excerpt)
+            val pair = fetchedByIndex[idx]
+            val excerpt = pair?.first.orEmpty()
+            val img = pair?.second.orEmpty()
+            if (excerpt.isNotBlank() || (img.isNotBlank() && src.imageUrl.isBlank())) {
+                src.copy(
+                    pageExcerpt = if (excerpt.isNotBlank()) excerpt else src.pageExcerpt,
+                    imageUrl = if (src.imageUrl.isBlank() && img.isNotBlank()) img else src.imageUrl
+                )
             } else {
                 src
             }
@@ -786,7 +815,8 @@ class WebSearchClient(
         url: String,
         focusQuery: String,
         maxChars: Int,
-        webViewBudget: AtomicInteger
+        webViewBudget: AtomicInteger,
+        onImageFound: (String) -> Unit = {}
     ): String {
         val domain = extractDomain(url)
 
@@ -830,6 +860,11 @@ class WebSearchClient(
             }
         } catch (_: Throwable) {
             return ""
+        }
+
+        val leadImage = HtmlBlockExtractor.extractLeadImageUrl(rawHtml)
+        if (leadImage.isNotBlank()) {
+            onImageFound(leadImage)
         }
 
         val blocks = HtmlBlockExtractor.extractBlocks(rawHtml)

@@ -31,6 +31,9 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -57,7 +60,9 @@ data class NearbyPlaceResult(
     val addressHint: String,
     val latitude: Double,
     val longitude: Double,
-    val distanceKm: Double
+    val distanceKm: Double,
+    val imageUrl: String = "",
+    val wikipediaTag: String = ""
 ) {
     val distanceLabel: String
         get() = if (distanceKm < 1.0) {
@@ -71,6 +76,17 @@ data class NearbyPlaceResult(
             val query = if (addressHint.isNotBlank()) "$name, $addressHint" else name
             return AndroidAgentActionTools.buildGoogleMapsWebUrl(query, "search")
         }
+
+    fun toPlaceCardSource(): com.localside.ai.search.WebSource = com.localside.ai.search.WebSource(
+        title = name,
+        url = mapsUrl,
+        snippet = addressHint.ifBlank { "Nearby · $distanceLabel away" },
+        domain = "maps.google.com",
+        imageUrl = imageUrl,
+        subtitle = addressHint,
+        distanceLabel = distanceLabel,
+        isPlaceCard = true
+    )
 }
 
 /**
@@ -335,7 +351,7 @@ object DeviceLocationHelper {
             val encoded = URLEncoder.encode(term, "UTF-8")
             val urlStr = String.format(
                 Locale.US,
-                "https://nominatim.openstreetmap.org/search?q=%s&format=jsonv2&addressdetails=1&bounded=1&viewbox=%.5f,%.5f,%.5f,%.5f&limit=%d",
+                "https://nominatim.openstreetmap.org/search?q=%s&format=jsonv2&addressdetails=1&extratags=1&bounded=1&viewbox=%.5f,%.5f,%.5f,%.5f&limit=%d",
                 encoded,
                 left,
                 top,
@@ -348,6 +364,103 @@ object DeviceLocationHelper {
         }.onFailure { err ->
             Log.d(TAG, "Nominatim nearby search skipped: ${err.message}")
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Fetches real thumbnail photos for nearby places in parallel (capped at 3.5s total so chat
+     * stays snappy): checks OSM `extratags.image`, then exact `extratags.wikipedia` summary photo,
+     * then Wikipedia PageImages search for `"<place name> <city>"`.
+     */
+    suspend fun enrichNearbyPlacePhotos(
+        places: List<NearbyPlaceResult>,
+        areaFallback: String = ""
+    ): List<NearbyPlaceResult> = withContext(Dispatchers.IO) {
+        if (places.isEmpty()) return@withContext places
+        val cityHint = areaFallback.split(",").take(2).joinToString(" ") { it.trim() }.trim()
+        val enriched = withTimeoutOrNull(3_500L) {
+            coroutineScope {
+                places.map { place ->
+                    async(Dispatchers.IO) {
+                        if (place.imageUrl.isNotBlank()) return@async place
+                        val resolved = resolvePlacePhotoUrl(
+                            placeName = place.name,
+                            areaHint = place.addressHint.ifBlank { cityHint },
+                            wikipediaTag = place.wikipediaTag
+                        )
+                        if (resolved.isNotBlank()) place.copy(imageUrl = resolved) else place
+                    }
+                }.awaitAll()
+            }
+        }
+        enriched ?: places
+    }
+
+    private fun resolvePlacePhotoUrl(
+        placeName: String,
+        areaHint: String,
+        wikipediaTag: String
+    ): String {
+        // 1. Exact Wikipedia tag from OpenStreetMap (e.g. "en:Howrah_Junction_railway_station")
+        if (wikipediaTag.isNotBlank()) {
+            val parts = wikipediaTag.split(":", limit = 2)
+            val lang = if (parts.size == 2 && parts[0].length in 2..3) parts[0].lowercase(Locale.US) else "en"
+            val title = if (parts.size == 2) parts[1] else parts[0]
+            val encodedTitle = URLEncoder.encode(title.trim().replace(' ', '_'), "UTF-8")
+            val summaryUrl = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
+            val body = httpGetString(summaryUrl, timeoutMs = 2_200)
+            if (body != null) {
+                val thumb = runCatching {
+                    JsonParser.parseString(body).asJsonObject
+                        .getAsJsonObject("thumbnail")
+                        ?.get("source")?.asString.orEmpty()
+                }.getOrDefault("")
+                if (com.localside.ai.search.HtmlBlockExtractor.isUsableCardImageUrl(thumb)) {
+                    return thumb
+                }
+            }
+        }
+
+        // 2. Wikipedia PageImages search for "<placeName> <city>"
+        val cityWord = areaHint.substringAfterLast(",").trim().ifBlank { areaHint.substringBefore(",").trim() }
+        val query = if (cityWord.isNotBlank() && !placeName.contains(cityWord, ignoreCase = true)) {
+            "$placeName $cityWord"
+        } else {
+            placeName
+        }
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val wikiSearchUrl =
+            "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=$encoded&gsrlimit=2&prop=pageimages&piprop=thumbnail&pithumbsize=480&format=json"
+        val body = httpGetString(wikiSearchUrl, timeoutMs = 2_400) ?: return ""
+        return parseWikipediaThumbnailJson(body, placeName)
+    }
+
+    internal fun parseWikipediaThumbnailJson(jsonBody: String, placeName: String): String {
+        return runCatching {
+            val pages = JsonParser.parseString(jsonBody).asJsonObject
+                .getAsJsonObject("query")
+                ?.getAsJsonObject("pages") ?: return ""
+            val nameTokens = placeName.lowercase(Locale.US)
+                .split(Regex("""[^a-z0-9]+"""))
+                .filter { it.length >= 3 }
+                .toSet()
+
+            var bestUrl = ""
+            var bestScore = -1
+            for ((_, el) in pages.entrySet()) {
+                if (!el.isJsonObject) continue
+                val pageObj = el.asJsonObject
+                val thumb = pageObj.getAsJsonObject("thumbnail")?.get("source")?.asString.orEmpty()
+                if (!com.localside.ai.search.HtmlBlockExtractor.isUsableCardImageUrl(thumb)) continue
+                val title = pageObj.get("title")?.asString.orEmpty().lowercase(Locale.US)
+                val overlap = nameTokens.count { title.contains(it) }
+                // Require at least 1 meaningful token match so unrelated articles aren't used as place photos
+                if (overlap > bestScore && (overlap >= 1 || nameTokens.isEmpty())) {
+                    bestScore = overlap
+                    bestUrl = thumb
+                }
+            }
+            bestUrl
+        }.getOrDefault("")
     }
 
     internal fun parseNominatimNearbyJson(
@@ -373,6 +486,12 @@ object DeviceLocationHelper {
             if (!seen.add(rawName.lowercase(Locale.US))) continue
 
             val addrObj = obj.get("address")?.takeIf { it.isJsonObject }?.asJsonObject
+            val extraObj = obj.get("extratags")?.takeIf { it.isJsonObject }?.asJsonObject
+            val directImg = extraObj?.get("image")?.asString?.trim().orEmpty()
+                .takeIf { com.localside.ai.search.HtmlBlockExtractor.isUsableCardImageUrl(it) }
+                .orEmpty()
+            val wikiTag = extraObj?.get("wikipedia")?.asString?.trim().orEmpty()
+
             val hintParts = listOfNotNull(
                 addrObj?.get("road")?.asString?.trim()?.takeIf { it.isNotEmpty() },
                 addrObj?.get("suburb")?.asString?.trim()?.takeIf { it.isNotEmpty() }
@@ -391,7 +510,9 @@ object DeviceLocationHelper {
                 addressHint = addressHint,
                 latitude = pLat,
                 longitude = pLon,
-                distanceKm = distKm
+                distanceKm = distKm,
+                imageUrl = directImg,
+                wikipediaTag = wikiTag
             )
         }
         return results.sortedBy { it.distanceKm }.take(limit)

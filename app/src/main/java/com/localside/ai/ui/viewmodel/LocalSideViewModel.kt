@@ -796,6 +796,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 val appCtx = getApplication<Application>().applicationContext
                 var liveLocation: com.localside.ai.util.DeviceLocationSnapshot? = null
                 var nearbyPlaces: List<com.localside.ai.util.NearbyPlaceResult> = emptyList()
+                var placeCardSources: List<WebSource> = emptyList()
                 if (com.localside.ai.util.DeviceLocationHelper.isNearbyOrLocationQuery(prompt)) {
                     if (com.localside.ai.util.DeviceLocationHelper.hasLocationPermission(appCtx)) {
                         _chatState.update { it.copy(searchStatus = "Getting current GPS location...") }
@@ -805,13 +806,23 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                             _chatState.update {
                                 it.copy(searchStatus = "Location: ${loc.displayPlace} · finding nearby...")
                             }
-                            nearbyPlaces = com.localside.ai.util.DeviceLocationHelper.searchNearbyPlaces(
+                            val rawPlaces = com.localside.ai.util.DeviceLocationHelper.searchNearbyPlaces(
                                 prompt = prompt,
                                 location = loc,
                                 limit = 4
                             )
+                            nearbyPlaces = if (rawPlaces.isNotEmpty()) {
+                                com.localside.ai.util.DeviceLocationHelper.enrichNearbyPlacePhotos(
+                                    places = rawPlaces,
+                                    areaFallback = loc.areaLabel
+                                )
+                            } else {
+                                emptyList()
+                            }
+                            placeCardSources = nearbyPlaces.map { it.toPlaceCardSource() }
                             _chatState.update {
                                 it.copy(
+                                    streamingSources = placeCardSources,
                                     searchStatus = when {
                                         nearbyPlaces.isNotEmpty() ->
                                             "Location: ${loc.displayPlace} · found ${nearbyPlaces.size} nearby"
@@ -863,7 +874,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         _chatState.update {
                             it.copy(
-                                streamingSources = res.sources,
+                                streamingSources = placeCardSources + res.sources,
                                 searchStatus = "${res.providerName}: ${res.sources.size} sources$readDetail"
                             )
                         }
@@ -873,6 +884,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                 }
+                val allDisplaySources = placeCardSources + foundSources
 
                 // Skip injecting large MCP OpenAPI tool schemas in Low-RAM Mode or on sub-1B models
                 // that cannot reliably tool-call — saves ~475+ tokens of KV cache & prefill latency.
@@ -1092,7 +1104,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                                         backendLabel = event.metrics.activeBackend.badgeLabel,
                                         tokensPerSec = event.metrics.tokensPerSecond,
                                         ttftMs = event.metrics.timeToFirstTokenMs,
-                                        sourcesJson = WebSourceSerializer.toJson(foundSources).ifBlank { null }
+                                        sourcesJson = WebSourceSerializer.toJson(allDisplaySources).ifBlank { null }
                                     )
                                 }
                                 val refreshed = withContext(Dispatchers.IO) { database.listMessages(sessionId) }

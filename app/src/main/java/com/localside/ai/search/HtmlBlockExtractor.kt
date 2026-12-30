@@ -69,6 +69,60 @@ object HtmlBlockExtractor {
         """^(accept\s+all|manage\s+cookies|we\s+use\s+cookies|sign\s+in|log\s+in|subscribe|advertisement|skip\s+to\s+content|all\s+rights\s+reserved|copyright\s+\d|follow\s+us|share\s+this|read\s+more|privacy\s+policy|terms\s+of\s+use|cookie\s+policy|cookie\s+settings|consent\s+preferences)""",
         RegexOption.IGNORE_CASE
     )
+    private val META_TAG_REGEX = Regex(
+        """<meta\b[^>]{1,600}>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val META_CONTENT_REGEX = Regex(
+        """\bcontent\s*=\s*["']([^"']{8,600})["']""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Extracts a clean high-signal lead image URL (`og:image` or `twitter:image`) from raw HTML
+     * while filtering out favicons, tiny SVG badges, and tracking pixels.
+     */
+    fun extractLeadImageUrl(rawHtml: String): String {
+        if (rawHtml.isBlank()) return ""
+        val headSlice = rawHtml.take(28_000)
+        var fallbackTwitter = ""
+        for (match in META_TAG_REGEX.findAll(headSlice)) {
+            val tag = match.value
+            val lower = tag.lowercase(Locale.US)
+            val isOgImage = lower.contains("property=\"og:image\"") ||
+                lower.contains("property='og:image'") ||
+                lower.contains("name=\"og:image\"") ||
+                lower.contains("name='og:image'")
+            val isTwitterImage = !isOgImage && (
+                lower.contains("name=\"twitter:image\"") ||
+                    lower.contains("name='twitter:image'") ||
+                    lower.contains("property=\"twitter:image\"")
+                )
+            if (!isOgImage && !isTwitterImage) continue
+
+            val rawUrl = META_CONTENT_REGEX.find(tag)?.groupValues?.get(1)?.trim().orEmpty()
+                .replace("&amp;", "&")
+            if (!isUsableCardImageUrl(rawUrl)) continue
+            if (isOgImage) return rawUrl
+            if (fallbackTwitter.isEmpty()) fallbackTwitter = rawUrl
+        }
+        return fallbackTwitter
+    }
+
+    internal fun isUsableCardImageUrl(url: String): Boolean {
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            return false
+        }
+        val lower = url.lowercase(Locale.US)
+        if (lower.endsWith(".svg") || lower.contains(".svg?") ||
+            lower.endsWith(".ico") || lower.contains("favicon") ||
+            lower.contains("logo-default") || lower.contains("pixel.") ||
+            lower.contains("1x1") || lower.contains("spacer.")
+        ) {
+            return false
+        }
+        return true
+    }
 
     private val CHALLENGE_OR_BLOCK_MARKERS = listOf(
         "cf-browser-verification",

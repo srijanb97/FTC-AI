@@ -322,4 +322,58 @@ class LowRamAndAgentActionsTest {
         assertTrue(richPrefix.contains("Verified closest places"))
         assertTrue(richPrefix.contains("[Open in Google Maps]("))
     }
+
+    @Test
+    fun extractsLeadImagesAndWikimediaPlaceThumbnailsCleanly() {
+        val htmlWithOg = """
+            <html><head>
+              <meta property="og:image" content="https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Victoria_Memorial.jpg/480px-Victoria_Memorial.jpg" />
+              <meta name="twitter:image" content="https://example.com/fallback.jpg" />
+            </head><body></body></html>
+        """.trimIndent()
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Victoria_Memorial.jpg/480px-Victoria_Memorial.jpg",
+            com.localside.ai.search.HtmlBlockExtractor.extractLeadImageUrl(htmlWithOg)
+        )
+
+        val htmlWithSvgOnly = """
+            <html><head><meta property="og:image" content="https://example.com/logo.svg" /></head></html>
+        """.trimIndent()
+        assertEquals("", com.localside.ai.search.HtmlBlockExtractor.extractLeadImageUrl(htmlWithSvgOnly))
+
+        val wikiJson = """
+            {
+              "query": {
+                "pages": {
+                  "101": {
+                    "title": "Howrah Bridge",
+                    "thumbnail": {"source": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Howrah_Bridge.jpg/480px-Howrah_Bridge.jpg"}
+                  },
+                  "202": {
+                    "title": "Unrelated Topic",
+                    "thumbnail": {"source": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b2/Other.jpg/480px-Other.jpg"}
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val thumb = com.localside.ai.util.DeviceLocationHelper.parseWikipediaThumbnailJson(wikiJson, "Howrah Bridge")
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Howrah_Bridge.jpg/480px-Howrah_Bridge.jpg",
+            thumb
+        )
+
+        val card = com.localside.ai.util.NearbyPlaceResult(
+            name = "Howrah Bridge",
+            addressHint = "Howrah, West Bengal",
+            latitude = 22.5851,
+            longitude = 88.3468,
+            distanceKm = 0.72,
+            imageUrl = thumb
+        ).toPlaceCardSource()
+        assertTrue(card.isPlaceCard)
+        assertEquals("720 m", card.distanceLabel)
+        assertEquals(thumb, card.imageUrl)
+        assertTrue(card.url.startsWith("https://www.google.com/maps/search/?api=1&query="))
+    }
 }

@@ -743,15 +743,27 @@ private fun ChatBubble(message: ChatMessageEntity) {
                     Spacer(Modifier.height(6.dp))
                 }
 
+                val placeCards = remember(sources) {
+                    sources.filter { it.isPlaceCard || it.imageUrl.isNotBlank() }
+                }
+                val webOnlySources = remember(sources) {
+                    sources.filterNot { it.isPlaceCard }
+                }
+
                 MarkdownCodeText(
                     text = message.content,
                     textColor = MaterialTheme.colorScheme.onSurface,
-                    sources = sources
+                    sources = webOnlySources
                 )
 
-                if (sources.isNotEmpty()) {
+                if (placeCards.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    com.localside.ai.ui.components.PlacePhotoCardsStrip(cards = placeCards)
+                }
+
+                if (webOnlySources.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
-                    WebSourcesStrip(sources = sources)
+                    WebSourcesStrip(sources = webOnlySources)
                 }
 
                 if (!message.isUser && message.tokensPerSec > 0.0) {
@@ -775,6 +787,13 @@ private fun StreamingAssistantBubble(
     backend: ActiveBackend?,
     sources: List<WebSource>
 ) {
+    val placeCards = remember(sources) {
+        sources.filter { it.isPlaceCard || it.imageUrl.isNotBlank() }
+    }
+    val webOnlySources = remember(sources) {
+        sources.filterNot { it.isPlaceCard }
+    }
+
     Surface(
         shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 4.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -796,9 +815,13 @@ private fun StreamingAssistantBubble(
                     HardwareBadge(label = it.badgeLabel, isTensorNpu = it == ActiveBackend.TENSOR_NPU)
                 }
             }
-            if (sources.isNotEmpty()) {
+            if (placeCards.isNotEmpty()) {
+                Spacer(Modifier.height(7.dp))
+                com.localside.ai.ui.components.PlacePhotoCardsStrip(cards = placeCards)
+            }
+            if (webOnlySources.isNotEmpty()) {
                 Spacer(Modifier.height(5.dp))
-                WebSourcesStrip(sources = sources)
+                WebSourcesStrip(sources = webOnlySources)
             }
             Spacer(Modifier.height(5.dp))
             if (text.isEmpty()) {
@@ -808,7 +831,7 @@ private fun StreamingAssistantBubble(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                MarkdownCodeText(text = text, isStreaming = true, sources = sources)
+                MarkdownCodeText(text = text, isStreaming = true, sources = webOnlySources)
             }
         }
     }
