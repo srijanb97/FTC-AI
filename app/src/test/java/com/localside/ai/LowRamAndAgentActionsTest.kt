@@ -142,7 +142,8 @@ class LowRamAndAgentActionsTest {
 
     @Test
     fun androidAgentActionToolsParseAlarmsMapsAndCalendarCleanly() {
-        assertEquals(7, AndroidAgentActionTools.definitions.size)
+        assertEquals(8, AndroidAgentActionTools.definitions.size)
+        assertTrue(AndroidAgentActionTools.definitions.any { it.name == "get_current_location" })
         assertTrue(AndroidAgentActionTools.definitions.any { it.name == "set_alarm" })
         assertTrue(AndroidAgentActionTools.definitions.any { it.name == "set_timer" })
         assertTrue(AndroidAgentActionTools.definitions.any { it.name == "open_maps" })
@@ -250,5 +251,42 @@ class LowRamAndAgentActionsTest {
         assertTrue(styled.text.contains("Howrah Station listing"))
         // Bare Google Maps URL should be beautified rather than printing raw https://...
         assertFalse(styled.text.contains("https://www.google.com/maps/dir"))
+    }
+
+    @Test
+    fun detectsNearbyQueriesEnrichesSearchAndBuildsGpsPromptPrefix() {
+        val helper = com.localside.ai.util.DeviceLocationHelper
+        assertTrue(helper.isNearbyOrLocationQuery("What is the nearest metro station?"))
+        assertTrue(helper.isNearbyOrLocationQuery("Best coffee shops near me"))
+        assertTrue(helper.isNearbyOrLocationQuery("Closest hospital around here"))
+        assertTrue(helper.isNearbyOrLocationQuery("Where am I right now?"))
+        assertFalse(helper.isNearbyOrLocationQuery("Explain Kotlin coroutines"))
+
+        val howrah = com.localside.ai.util.DeviceLocationSnapshot(
+            latitude = 22.5839,
+            longitude = 88.3426,
+            accuracyMeters = 18f,
+            areaLabel = "Shibpur, Howrah, West Bengal, India",
+            fullAddress = "GT Road, Shibpur, Howrah, West Bengal 711102, India"
+        )
+
+        assertEquals(
+            "Best coffee shops near Shibpur, Howrah, West Bengal, India",
+            helper.enrichSearchQueryWithLocation("Best coffee shops near me", howrah)
+        )
+        assertEquals(
+            "nearest metro station near Shibpur, Howrah, West Bengal, India",
+            helper.enrichSearchQueryWithLocation("nearest metro station", howrah)
+        )
+        // Don't duplicate locality if already present
+        assertEquals(
+            "nearest pharmacy in Shibpur",
+            helper.enrichSearchQueryWithLocation("nearest pharmacy in Shibpur", howrah)
+        )
+
+        val prefix = helper.buildLocationContextPrefix(howrah)
+        assertTrue(prefix.contains("Shibpur, Howrah, West Bengal, India"))
+        assertTrue(prefix.contains("22.58390, 88.34260"))
+        assertTrue(prefix.contains("Open in Google Maps"))
     }
 }

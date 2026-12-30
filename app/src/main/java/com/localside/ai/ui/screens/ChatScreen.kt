@@ -87,12 +87,18 @@ import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
 import com.localside.ai.ui.viewmodel.AppTab
 import com.localside.ai.ui.viewmodel.LocalSideViewModel
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.localside.ai.util.DeviceLocationHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(viewModel: LocalSideViewModel) {
+    val context = LocalContext.current
     val chatState by viewModel.chatState.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -108,9 +114,36 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
     var input by remember { mutableStateOf("") }
     var showModelPicker by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
+    var pendingLocationPrompt by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val pending = pendingLocationPrompt
+        pendingLocationPrompt = null
+        if (pending != null) {
+            viewModel.sendChatMessage(pending)
+        }
+    }
+
+    fun sendOrRequestLocation(promptText: String) {
+        if (DeviceLocationHelper.isNearbyOrLocationQuery(promptText) &&
+            !DeviceLocationHelper.hasLocationPermission(context)
+        ) {
+            pendingLocationPrompt = promptText
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        } else {
+            viewModel.sendChatMessage(promptText)
+        }
+    }
 
     // Track whether the user wants auto-follow to stay pinned to the bottom anchor during streaming.
     // Scrolling up pauses auto-follow immediately; scrolling back to the bottom (or sending a new
@@ -246,7 +279,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                     supportsVision = selectedModel?.spec?.supportsVision == true,
                     onPickPrompt = { prompt ->
                         autoFollowBottom = true
-                        viewModel.sendChatMessage(prompt)
+                        sendOrRequestLocation(prompt)
                     }
                 )
             } else {
@@ -512,7 +545,7 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
                                 ) {
                                     input = ""
                                     autoFollowBottom = true
-                                    viewModel.sendChatMessage(toSend)
+                                    sendOrRequestLocation(toSend)
                                 }
                             },
                             enabled = canSend,

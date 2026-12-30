@@ -10,6 +10,7 @@ import com.google.gson.JsonParser
 import com.localside.ai.scheduler.ScheduledTaskManager
 import com.localside.ai.scheduler.ScheduledTaskSpec
 import com.localside.ai.scheduler.TaskFrequency
+import com.localside.ai.util.DeviceLocationHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -17,10 +18,11 @@ import java.util.TimeZone
 
 /**
  * Built-in v2 Android Agent Actions MCP server ("Neo Android Actions").
- * Exposes safe, Play-Store-compliant Android intents & WorkManager schedulers to on-device
- * tool-calling models (Gemma 4, Qwen 2.5, etc.):
+ * Exposes safe, Play-Store-compliant Android intents, GPS location & WorkManager schedulers
+ * to on-device tool-calling models (Gemma 4, Qwen 2.5, etc.):
+ * - Live GPS Location (foreground-only LocationManager + Geocoder)
  * - Alarms & Timers (AlarmClock intents)
- * - Maps & Navigation (geo:/google.navigation: intents)
+ * - Maps & Navigation (clickable Google Maps links + geo:/google.navigation: intents)
  * - Calendar Events (ACTION_INSERT pre-filled Calendar intent, zero WRITE_CALENDAR permission)
  * - Daily / Recurring AI Schedulers (WorkManager via ScheduledTaskManager)
  */
@@ -45,6 +47,7 @@ class AndroidAgentActionTools(
         }.getOrDefault(JsonObject())
 
         return when (toolName) {
+            "get_current_location" -> executeGetCurrentLocation()
             "set_alarm" -> executeSetAlarm(args)
             "set_timer" -> executeSetTimer(args)
             "open_maps" -> executeOpenMaps(args)
@@ -54,6 +57,30 @@ class AndroidAgentActionTools(
             "cancel_scheduled_task" -> executeCancelScheduledTask(args)
             else -> "Unknown Android action tool: $toolName"
         }
+    }
+
+    private fun executeGetCurrentLocation(): String {
+        val res = DeviceLocationHelper.getCurrentLocationBlocking(appContext)
+        return res.fold(
+            onSuccess = { loc ->
+                val pinUrl = buildGoogleMapsWebUrl(loc.coordsLabel, "search")
+                buildString {
+                    appendLine("Current Device GPS Location:")
+                    if (loc.areaLabel.isNotBlank()) {
+                        appendLine("Area / City: ${loc.areaLabel}")
+                    }
+                    if (loc.fullAddress.isNotBlank() && loc.fullAddress != loc.areaLabel) {
+                        appendLine("Address: ${loc.fullAddress}")
+                    }
+                    appendLine("Coordinates: ${loc.coordsLabel} (accuracy ~${loc.accuracyMeters.toInt()}m)")
+                    appendLine("Google Maps Pin: [Current Location]($pinUrl)")
+                    append("Use this location automatically to answer 'nearest / near me / closest' questions and include clickable [Open in Google Maps](url) links via open_maps.")
+                }
+            },
+            onFailure = { err ->
+                "Unable to get GPS location: ${err.message ?: "Turn on Location/GPS and allow Location permission for Neo."}"
+            }
+        )
     }
 
     private fun executeSetAlarm(args: JsonObject): String {
@@ -274,6 +301,11 @@ class AndroidAgentActionTools(
         const val SERVER_ID = "builtin_android_actions"
 
         val definitions: List<McpToolDefinition> = listOf(
+            McpToolDefinition(
+                name = "get_current_location",
+                description = "Get the user's live GPS location (neighborhood, city, address, and coordinates) from this Android phone. ALWAYS call this automatically whenever the user asks for the nearest, closest, or nearby places, or local weather/directions — never ask the user to type their location.",
+                inputSchemaJson = """{"type":"object","properties":{}}"""
+            ),
             McpToolDefinition(
                 name = "set_alarm",
                 description = "Set an alarm on the user's Android Clock app at a specific 24-hour time with an optional label and repeat days.",

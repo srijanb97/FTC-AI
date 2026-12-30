@@ -791,17 +791,43 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
 
-                // 1. Deep Web Search (with conversational follow-up query rewriting!)
+                // 0. Automatic foreground GPS grounding for "nearest / near me / closest" queries
+                // Works across ALL models (even Low-RAM <1B models without MCP) and refines Web Search locally!
+                val appCtx = getApplication<Application>().applicationContext
+                var liveLocation: com.localside.ai.util.DeviceLocationSnapshot? = null
+                if (com.localside.ai.util.DeviceLocationHelper.isNearbyOrLocationQuery(prompt) &&
+                    com.localside.ai.util.DeviceLocationHelper.hasLocationPermission(appCtx)
+                ) {
+                    _chatState.update { it.copy(searchStatus = "Getting current GPS location...") }
+                    val locRes = com.localside.ai.util.DeviceLocationHelper.getCurrentLocation(appCtx)
+                    locRes.onSuccess { loc ->
+                        liveLocation = loc
+                        _chatState.update {
+                            it.copy(
+                                searchStatus = if (useWebSearch) {
+                                    "Location: ${loc.displayPlace} · searching nearby..."
+                                } else {
+                                    "Location: ${loc.displayPlace}"
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 1. Deep Web Search (with conversational follow-up query rewriting + GPS locality!)
                 val lowRamActive = currentSettings.isLowRamActive(hardwareProfile)
                 val effectiveWebDepth = if (lowRamActive) {
                     currentSettings.webSearchDepth.coerceAtMost(3)
                 } else {
                     currentSettings.webSearchDepth
                 }
+                val searchQuery = liveLocation?.let { loc ->
+                    com.localside.ai.util.DeviceLocationHelper.enrichSearchQueryWithLocation(prompt, loc)
+                } ?: prompt
                 var foundSources: List<WebSource> = emptyList()
                 if (useWebSearch) {
                     val searchRes = webSearchClient.search(
-                        query = prompt,
+                        query = searchQuery,
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
                         maxResults = effectiveWebDepth,
                         recentUserTurns = priorUserTexts,
@@ -941,7 +967,10 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 // Scale document & web grounding budgets to the active (adaptive) context window
-                val effectiveBasePrompt = if (recalledImagePath != null) {
+                val locationPrefix = liveLocation?.let { loc ->
+                    com.localside.ai.util.DeviceLocationHelper.buildLocationContextPrefix(loc)
+                }.orEmpty()
+                val effectiveBasePrompt = locationPrefix + if (recalledImagePath != null) {
                     MemoryHelper.buildImageFollowUpPrompt(prompt, isRetryOrCorrection = isImageRetry)
                 } else {
                     prompt
