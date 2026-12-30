@@ -677,7 +677,8 @@ fun MarkdownCodeText(
                             is ContentSegment.CodeBlock -> {
                                 CodeBlockCard(
                                     language = segment.language,
-                                    code = segment.code
+                                    code = segment.code,
+                                    isStreaming = isStreaming
                                 )
                             }
                             is ContentSegment.Thought -> Unit
@@ -695,9 +696,15 @@ private fun CollapsibleThoughtBlock(
     isStillThinking: Boolean
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val cleanedThought = remember(thought) { MarkdownSegmentParser.cleanProsePlain(thought) }
-    val wordCount = remember(cleanedThought) {
-        cleanedThought.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+    val cleanedThought = remember(thought, expanded, isStillThinking) {
+        if (expanded || !isStillThinking) MarkdownSegmentParser.cleanProsePlain(thought) else ""
+    }
+    val wordCount = remember(cleanedThought, isStillThinking) {
+        if (isStillThinking) {
+            0
+        } else {
+            cleanedThought.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+        }
     }
 
     Surface(
@@ -788,7 +795,7 @@ private fun CollapsibleThoughtBlock(
 }
 
 @Composable
-private fun CodeBlockCard(language: String, code: String) {
+private fun CodeBlockCard(language: String, code: String, isStreaming: Boolean = false) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -800,11 +807,17 @@ private fun CodeBlockCard(language: String, code: String) {
     val headerTextColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
     val copySuccessColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
 
-    val highlightedCode = remember(code, language, isDark) {
-        runCatching {
-            CodeSyntaxHighlighter.highlight(code = code, language = language, isDark = isDark)
-        }.getOrElse {
+    // Skip expensive per-frame syntax highlighting while actively streaming tokens;
+    // render clean monospace immediately and colorize once generation completes.
+    val highlightedCode = remember(code, language, isDark, isStreaming) {
+        if (isStreaming) {
             AnnotatedString(code)
+        } else {
+            runCatching {
+                CodeSyntaxHighlighter.highlight(code = code, language = language, isDark = isDark)
+            }.getOrElse {
+                AnnotatedString(code)
+            }
         }
     }
 

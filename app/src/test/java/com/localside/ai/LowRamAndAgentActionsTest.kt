@@ -1,0 +1,218 @@
+package com.localside.ai
+
+import com.localside.ai.data.ModelCatalog
+import com.localside.ai.engine.ActiveBackend
+import com.localside.ai.engine.AdaptiveContextPlanner
+import com.localside.ai.engine.BackendPreference
+import com.localside.ai.engine.BackendSelector
+import com.localside.ai.engine.ContextDemand
+import com.localside.ai.engine.DeviceHardwareProfile
+import com.localside.ai.engine.MemorySnapshot
+import com.localside.ai.engine.RamTier
+import com.localside.ai.mcp.AndroidAgentActionTools
+import com.localside.ai.scheduler.ScheduledTaskManager
+import com.localside.ai.scheduler.ScheduledTaskSpec
+import com.localside.ai.scheduler.TaskFrequency
+import java.util.Calendar
+import java.util.TimeZone
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LowRamAndAgentActionsTest {
+
+    @Test
+    fun lowRamDeviceRoutesCpuFirstAndPrioritizesCompactCatalogModels() {
+        val budget4Gb = DeviceHardwareProfile.classify(
+            manufacturer = "Redmi",
+            model = "Redmi Note 12",
+            device = "tapas",
+            hardware = "qcom",
+            socManufacturer = "Qualcomm",
+            socModel = "SM6225",
+            totalRamGb = 3.8
+        )
+
+        assertEquals(RamTier.COMPACT, budget4Gb.ramTier)
+        assertTrue(budget4Gb.isCompactRamDevice)
+
+        // Low-RAM AUTO routes straight to CPU to avoid OpenCL shader spikes & SurfaceFlinger lag
+        assertEquals(
+            listOf(ActiveBackend.CPU),
+            BackendSelector.resolveBackendOrder(
+                isTensorNpuModel = false,
+                hardwareProfile = budget4Gb,
+                preference = BackendPreference.AUTO,
+                preferCpuForLowRam = true
+            )
+        )
+        // Explicit user GPU override is still honored
+        assertEquals(
+            listOf(ActiveBackend.GPU, ActiveBackend.CPU),
+            BackendSelector.resolveBackendOrder(
+                isTensorNpuModel = false,
+                hardwareProfile = budget4Gb,
+                preference = BackendPreference.GPU,
+                preferCpuForLowRam = true
+            )
+        )
+        // CPU-preferred micro model runs CPU even on 12 GB phone when AUTO
+        val flagship12Gb = DeviceHardwareProfile.classify(
+            manufacturer = "Samsung",
+            model = "Galaxy S26",
+            device = "e3q",
+            hardware = "qcom",
+            socManufacturer = "Qualcomm",
+            socModel = "SM8850",
+            totalRamGb = 12.0
+        )
+        assertEquals(
+            listOf(ActiveBackend.CPU),
+            BackendSelector.resolveBackendOrder(
+                isTensorNpuModel = false,
+                hardwareProfile = flagship12Gb,
+                preference = BackendPreference.AUTO,
+                preferCpuForLowRam = false,
+                modelPrefersCpu = true
+            )
+        )
+
+        // Compact phone catalog puts <=4 GB models first with valid ungated URLs and tool-calling disabled
+        val compactCatalog = ModelCatalog.defaultModelsFor(budget4Gb)
+        assertTrue(compactCatalog.size >= 8)
+        assertEquals("smollm2-360m-instruct", compactCatalog[0].id)
+        assertEquals("lfm2.5-vl-450m-int4", compactCatalog[1].id)
+        assertEquals("qwen3-0.6b-int4", compactCatalog[2].id)
+        assertEquals("klm-1.6-chat-99m", compactCatalog[3].id)
+
+        val compactModels = compactCatalog.take(4)
+        compactModels.forEach { spec ->
+            assertTrue("${spec.id} URL must be HF litertlm", spec.downloadUrl.startsWith("https://huggingface.co/") && spec.downloadUrl.endsWith(".litertlm"))
+            assertTrue("${spec.id} size must be > 0", spec.expectedSizeBytes > 0L)
+            assertFalse("${spec.id} should skip MCP tool bloat", spec.supportsToolCalling)
+            assertTrue("${spec.id} minRecommendedRamGb should be <= 4", spec.minRecommendedRamGb <= 4)
+        }
+        assertTrue(compactCatalog[1].supportsVision)
+    }
+
+    @Test
+    fun adaptiveContextPlannerSupports1KTierAndLowRamCeilings() {
+        val tight4Gb = MemorySnapshot(totalRamGb = 3.8, availableRamGb = 1.15, isLowMemory = false)
+        val plan = AdaptiveContextPlanner.planInitialWindow(
+            userMaxContextTokens = 0,
+            isTensorNpuModel = false,
+            modelCapTokens = 4096,
+            isDynamicContextModel = true,
+            modelSizeBytes = 373_719_040L,
+            memory = tight4Gb,
+            demand = ContextDemand(promptChars = 40),
+            multimodalActive = false,
+            lowRamMode = true
+        )
+        assertEquals(1024, plan.targetTokens)
+        assertEquals(1024, plan.maxSafeTokens)
+        assertTrue(plan.reason.contains("1K"))
+
+        val healthy6GbLowRam = MemorySnapshot(totalRamGb = 5.6, availableRamGb = 2.0, isLowMemory = false)
+        val shortTurn = AdaptiveContextPlanner.planInitialWindow(
+            userMaxContextTokens = 0,
+            isTensorNpuModel = false,
+            modelCapTokens = 4096,
+            isDynamicContextModel = true,
+            modelSizeBytes = 373_719_040L,
+            memory = healthy6GbLowRam,
+            demand = ContextDemand(promptChars = 60),
+            multimodalActive = false,
+            lowRamMode = true
+        )
+        assertEquals(1024, shortTurn.targetTokens)
+        assertEquals(2048, shortTurn.maxSafeTokens)
+        assertTrue(shortTurn.canExpandAtRuntime)
+
+        val ladder = AdaptiveContextPlanner.buildFallbackTokenLadder(4096)
+        assertEquals(listOf(4096, 2048, 1024, null), ladder)
+
+        val budgets1K = AdaptiveContextPlanner.groundingBudgetsFor(1024)
+        assertEquals(1100, budgets1K.maxWebGroundingChars)
+        assertEquals(950, budgets1K.maxDocumentChars)
+        assertEquals(3, budgets1K.compactMaxTurns)
+    }
+
+    @Test
+    fun androidAgentActionToolsParseAlarmsMapsAndCalendarCleanly() {
+        assertEquals(7, AndroidAgentActionTools.definitions.size)
+        assertTrue(AndroidAgentActionTools.definitions.any { it.name == "set_alarm" })
+        assertTrue(AndroidAgentActionTools.definitions.any { it.name == "set_timer" })
+        assertTrue(AndroidAgentActionTools.definitions.any { it.name == "open_maps" })
+        assertTrue(AndroidAgentActionTools.definitions.any { it.name == "create_calendar_event" })
+        assertTrue(AndroidAgentActionTools.definitions.any { it.name == "schedule_task" })
+
+        val weekdays = AndroidAgentActionTools.parseAlarmDays(listOf("MON", "wednesday", "Fri"))
+        assertEquals(listOf(Calendar.MONDAY, Calendar.WEDNESDAY, Calendar.FRIDAY), weekdays)
+
+        val allWeekdays = AndroidAgentActionTools.parseAlarmDays(listOf("weekdays"))
+        assertEquals(5, allWeekdays.size)
+
+        assertEquals(
+            "geo:0,0?q=Taj%20Mahal",
+            AndroidAgentActionTools.buildMapsUri("Taj Mahal", "search")
+        )
+        assertEquals(
+            "google.navigation:q=Bangalore%20Airport&mode=d",
+            AndroidAgentActionTools.buildMapsUri("Bangalore Airport", "driving")
+        )
+        assertEquals(
+            "google.navigation:q=Cubbon%20Park&mode=w",
+            AndroidAgentActionTools.buildMapsUri("Cubbon Park", "walking")
+        )
+
+        val utc = TimeZone.getTimeZone("UTC")
+        val millis = AndroidAgentActionTools.parseIsoDateTimeMillis("2026-12-31T15:30", utc)
+        assertNotNull(millis)
+        val cal = Calendar.getInstance(utc).apply { timeInMillis = millis!! }
+        assertEquals(2026, cal.get(Calendar.YEAR))
+        assertEquals(Calendar.DECEMBER, cal.get(Calendar.MONTH))
+        assertEquals(31, cal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(15, cal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, cal.get(Calendar.MINUTE))
+
+        assertEquals("5m", AndroidAgentActionTools.formatDurationSeconds(300))
+        assertEquals("1h 2m 3s", AndroidAgentActionTools.formatDurationSeconds(3723))
+    }
+
+    @Test
+    fun scheduledTaskManagerComputesAccurateDelaysIncludingWeekdaySkip() {
+        assertEquals("8:00 AM", ScheduledTaskSpec.formatHourMinute(8, 0))
+        assertEquals("12:05 AM", ScheduledTaskSpec.formatHourMinute(0, 5))
+        assertEquals("12:30 PM", ScheduledTaskSpec.formatHourMinute(12, 30))
+        assertEquals("9:45 PM", ScheduledTaskSpec.formatHourMinute(21, 45))
+
+        val utc = TimeZone.getTimeZone("UTC")
+        // Friday 2026-12-25 at 10:00 UTC -> target 08:00 WEEKDAYS should skip Sat & Sun and fire Monday 08:00 UTC (70 hours later)
+        val friday10am = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 25, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val delayMs = ScheduledTaskManager.computeInitialDelayMs(
+            nowMillis = friday10am,
+            hour = 8,
+            minute = 0,
+            frequency = TaskFrequency.WEEKDAYS,
+            timeZone = utc
+        )
+        assertEquals(70L * 3_600_000L, delayMs)
+
+        // Same day 2 hours ahead -> exact 2 hour delay
+        val delaySameDay = ScheduledTaskManager.computeInitialDelayMs(
+            nowMillis = friday10am,
+            hour = 12,
+            minute = 0,
+            frequency = TaskFrequency.DAILY,
+            timeZone = utc
+        )
+        assertEquals(2L * 3_600_000L, delaySameDay)
+    }
+}

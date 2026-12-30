@@ -22,12 +22,15 @@ import com.localside.ai.engine.DeviceHardwareProfile
 import com.localside.ai.engine.InferenceMetrics
 import com.localside.ai.engine.LoadedModelState
 import com.localside.ai.engine.LocalInferenceEngine
+import com.localside.ai.engine.LowRamModePreference
 import com.localside.ai.engine.PrecisionPreference
 import com.localside.ai.engine.RepetitionGuard
 import com.localside.ai.engine.SamplingParameters
 import com.localside.ai.engine.SpeculativePreference
 import com.localside.ai.engine.StreamEvent
 import com.localside.ai.engine.SystemPersona
+import com.localside.ai.scheduler.ScheduledTaskSpec
+import com.localside.ai.scheduler.TaskFrequency
 import com.localside.ai.search.WebSearchClient
 import com.localside.ai.search.WebSource
 import com.localside.ai.search.WebSourceSerializer
@@ -129,6 +132,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     private val database = container.database
     private val settingsStore = container.settingsStore
     private val webSearchClient = container.webSearchClient
+    private val scheduledTaskManager = container.scheduledTaskManager
     private val mcpManager = container.mcpManager
     private val modelRepository = container.modelRepository
     private val engine = container.inferenceEngine
@@ -137,6 +141,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
     val settings: StateFlow<AppSettings> = settingsStore.settings
     val engineState: StateFlow<LoadedModelState> = engine.state
     val mcpServers: StateFlow<List<com.localside.ai.mcp.McpServerConfig>> = mcpManager.servers
+    val scheduledTasks: StateFlow<List<ScheduledTaskSpec>> = scheduledTaskManager.tasks
 
     private val _memories = MutableStateFlow<List<UserMemoryEntity>>(emptyList())
     val memories: StateFlow<List<UserMemoryEntity>> = _memories.asStateFlow()
@@ -351,6 +356,20 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             engine.unload()
             _snackbarMessage.value = "Hardware preference set to ${preference.label}"
+        }
+    }
+
+    fun updateLowRamMode(mode: LowRamModePreference) {
+        settingsStore.update { it.copy(lowRamMode = mode) }
+        val active = settingsStore.settings.value.isLowRamActive(hardwareProfile)
+        viewModelScope.launch {
+            engine.unload()
+            _snackbarMessage.value = when (mode) {
+                LowRamModePreference.AUTO ->
+                    if (active) "Low-RAM Mode: Auto (active for ≤6 GB RAM)" else "Low-RAM Mode: Auto (full speed)"
+                LowRamModePreference.ON -> "Low-RAM Mode ON (CPU-first · 1K–2K context · auto-unload)"
+                LowRamModePreference.OFF -> "Low-RAM Mode OFF (full GPU/NPU & context)"
+            }
         }
     }
 
@@ -773,12 +792,18 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 // 1. Deep Web Search (with conversational follow-up query rewriting!)
+                val lowRamActive = currentSettings.isLowRamActive(hardwareProfile)
+                val effectiveWebDepth = if (lowRamActive) {
+                    currentSettings.webSearchDepth.coerceAtMost(3)
+                } else {
+                    currentSettings.webSearchDepth
+                }
                 var foundSources: List<WebSource> = emptyList()
                 if (useWebSearch) {
                     val searchRes = webSearchClient.search(
                         query = prompt,
                         customSearxngBaseUrl = currentSettings.customSearchUrl,
-                        maxResults = currentSettings.webSearchDepth,
+                        maxResults = effectiveWebDepth,
                         recentUserTurns = priorUserTexts,
                         tavilyApiKey = currentSettings.tavilyApiKey,
                         braveApiKey = currentSettings.braveSearchApiKey,
@@ -806,7 +831,10 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
-                val (mcpToolSig, mcpToolProviders) = if (currentSettings.mcpEnabled) {
+                // Skip injecting large MCP OpenAPI tool schemas in Low-RAM Mode or on sub-1B models
+                // that cannot reliably tool-call — saves ~475+ tokens of KV cache & prefill latency.
+                val attachMcpTools = currentSettings.mcpEnabled && !lowRamActive && model.spec.supportsToolCalling
+                val (mcpToolSig, mcpToolProviders) = if (attachMcpTools) {
                     mcpManager.buildLiteRtToolProviders { activity ->
                         _chatState.update { it.copy(searchStatus = activity) }
                     }
@@ -847,7 +875,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val sessionTag = "chat_$sessionId"
                 val systemPromptWithMemory = resolvedSystemPromptWithMemory(currentSettings)
-                val genTuning = currentSettings.toGenerationTuning()
+                val genTuning = currentSettings.toGenerationTuning(lowRamActive = lowRamActive)
 
                 val contextDemand = ContextDemand(
                     historyChars = priorHistory.sumOf { it.second.length },
@@ -872,13 +900,15 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     backendPreference = currentSettings.backendPreference,
                     systemPrompt = systemPromptWithMemory,
                     sampling = currentChatSampling(),
-                    runtimeTuning = currentSettings.toEngineRuntimeTuning(),
+                    runtimeTuning = currentSettings.toEngineRuntimeTuning(lowRamActive = lowRamActive),
                     tools = mcpToolProviders,
                     toolSignature = mcpToolSig,
                     sessionTag = sessionTag,
                     seedHistory = priorHistory,
                     modelCatalogContextTokens = model.spec.contextTokens,
-                    contextDemand = contextDemand
+                    contextDemand = contextDemand,
+                    lowRamMode = lowRamActive,
+                    modelPrefersCpu = model.spec.preferCpuBackend
                 )
 
                 if (loadResult.isFailure) {
@@ -1381,6 +1411,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val currentSettings = settings.value
+        val lowRamActive = currentSettings.isLowRamActive(hardwareProfile)
         val loadResult = engine.loadModel(
             modelId = model.spec.id,
             modelName = model.spec.name,
@@ -1391,7 +1422,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             backendPreference = currentSettings.backendPreference,
             systemPrompt = systemPrompt,
             sampling = sampling,
-            runtimeTuning = currentSettings.toEngineRuntimeTuning(),
+            runtimeTuning = currentSettings.toEngineRuntimeTuning(lowRamActive = lowRamActive),
             sessionTag = "compare_${model.spec.id}",
             modelCatalogContextTokens = model.spec.contextTokens,
             contextDemand = ContextDemand(
@@ -1400,7 +1431,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 audioCount = audioPaths.size,
                 thinkingEnabled = currentSettings.thinkingEnabled,
                 thinkingBudget = currentSettings.thinkingBudget
-            )
+            ),
+            lowRamMode = lowRamActive,
+            modelPrefersCpu = model.spec.preferCpuBackend
         )
 
         if (loadResult.isFailure) {
@@ -1425,7 +1458,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                 prompt = prompt,
                 imagePaths = imagePaths,
                 audioPaths = audioPaths,
-                tuning = currentSettings.toGenerationTuning()
+                tuning = currentSettings.toGenerationTuning(lowRamActive = lowRamActive)
             ).collect { event ->
                 when (event) {
                     is StreamEvent.Token -> {
@@ -1624,6 +1657,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     promptWithDoc
                 }
 
+                val lowRamActive = currentSettings.isLowRamActive(hardwareProfile)
                 val loadResult = engine.loadModel(
                     modelId = model.spec.id,
                     modelName = model.spec.name,
@@ -1634,7 +1668,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     backendPreference = currentSettings.backendPreference,
                     systemPrompt = tool.systemPrompt,
                     sampling = tool.sampling,
-                    runtimeTuning = currentSettings.toEngineRuntimeTuning(),
+                    runtimeTuning = currentSettings.toEngineRuntimeTuning(lowRamActive = lowRamActive),
                     sessionTag = "tools_${tool.id}",
                     modelCatalogContextTokens = model.spec.contextTokens,
                     contextDemand = ContextDemand(
@@ -1647,7 +1681,9 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                         audioCount = if (audioPath != null) 1 else 0,
                         thinkingEnabled = currentSettings.thinkingEnabled,
                         thinkingBudget = currentSettings.thinkingBudget
-                    )
+                    ),
+                    lowRamMode = lowRamActive,
+                    modelPrefersCpu = model.spec.preferCpuBackend
                 )
 
                 if (loadResult.isFailure) {
@@ -1675,7 +1711,7 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     prompt = builtPrompt,
                     imagePaths = images,
                     audioPaths = listOfNotNull(audioPath),
-                    tuning = currentSettings.toGenerationTuning()
+                    tuning = currentSettings.toGenerationTuning(lowRamActive = lowRamActive)
                 ).collect { event ->
                     when (event) {
                         is StreamEvent.Token -> {
@@ -1708,6 +1744,62 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
             } finally {
                 AudioAttachmentHelper.cleanupClip(audioPath)
             }
+        }
+    }
+
+    // --- v2 Scheduled Jobs (WorkManager) ---
+
+    fun createScheduledTask(
+        title: String,
+        prompt: String,
+        hour: Int,
+        minute: Int,
+        frequency: TaskFrequency,
+        useWebSearch: Boolean
+    ) {
+        val created = scheduledTaskManager.createTask(
+            title = title,
+            prompt = prompt,
+            hour = hour,
+            minute = minute,
+            frequency = frequency,
+            useWebSearch = useWebSearch
+        )
+        _snackbarMessage.value = "Scheduled \"${created.title}\" (${created.scheduleSummary})"
+    }
+
+    fun toggleScheduledTask(taskId: String, enabled: Boolean) {
+        val updated = scheduledTaskManager.toggleTask(taskId, enabled)
+        if (updated != null) {
+            _snackbarMessage.value = if (enabled) {
+                "Resumed \"${updated.title}\""
+            } else {
+                "Paused \"${updated.title}\""
+            }
+        }
+    }
+
+    fun runScheduledTaskNow(taskId: String) {
+        val task = scheduledTaskManager.getTask(taskId) ?: return
+        scheduledTaskManager.runNow(taskId)
+        _snackbarMessage.value = "Running \"${task.title}\" in background..."
+    }
+
+    fun deleteScheduledTask(taskId: String) {
+        if (scheduledTaskManager.deleteTask(taskId)) {
+            _snackbarMessage.value = "Scheduled job deleted"
+        }
+    }
+
+    fun handleScheduledNotificationTap(sessionId: Long?, promptToRun: String?) {
+        _selectedTab.value = AppTab.CHAT
+        if (sessionId != null) {
+            openChatSession(sessionId)
+            return
+        }
+        val cleanPrompt = promptToRun?.trim().orEmpty()
+        if (cleanPrompt.isNotEmpty()) {
+            sendChatMessage(cleanPrompt)
         }
     }
 

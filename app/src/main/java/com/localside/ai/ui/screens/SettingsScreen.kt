@@ -21,10 +21,14 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Feedback
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +37,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,11 +52,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localside.ai.BuildConfig
 import com.localside.ai.engine.BackendPreference
+import com.localside.ai.engine.LowRamModePreference
 import com.localside.ai.engine.PrecisionPreference
 import com.localside.ai.engine.RepetitionGuard
 import com.localside.ai.engine.SamplingParameters
 import com.localside.ai.engine.SpeculativePreference
 import com.localside.ai.engine.SystemPersona
+import com.localside.ai.scheduler.TaskFrequency
 import com.localside.ai.ui.components.AddMcpServerDialog
 import com.localside.ai.ui.components.CompactIconButton
 import com.localside.ai.ui.components.CompactPill
@@ -68,9 +75,11 @@ import java.util.Locale
 fun SettingsScreen(viewModel: LocalSideViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
+    val scheduledTasks by viewModel.scheduledTasks.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
     val profile = viewModel.hardwareProfile
+    val lowRamActive = remember(settings.lowRamMode, profile) { settings.isLowRamActive(profile) }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     var hfTokenInput by remember(settings.huggingFaceToken) { mutableStateOf(settings.huggingFaceToken) }
@@ -81,6 +90,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
     var newMemoryInput by remember { mutableStateOf("") }
     var showFineSampling by remember { mutableStateOf(false) }
     var showAddMcpDialog by remember { mutableStateOf(false) }
+    var showAddScheduleDialog by remember { mutableStateOf(false) }
     var showHelpGuide by remember { mutableStateOf(false) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
 
@@ -424,13 +434,32 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             }
         }
 
-        // 5. Context Window, Max Output, Speculative Decoding & Precision
+        // 5. Context Window, Low-RAM Mode, Max Output, Speculative Decoding & Precision
         MinimalSectionCard {
             Text("Context & Speed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
 
             Text(
+                if (lowRamActive) {
+                    "Low-RAM / Lite Mode · Active (CPU-first, 1K–2K context, auto-unload when backgrounded)"
+                } else {
+                    "Low-RAM / Lite Mode · Off (full GPU/NPU speed · auto-enables on ≤6 GB phones)"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (lowRamActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LowRamModePreference.entries.forEach { mode ->
+                    CompactPill(
+                        text = mode.label,
+                        selected = settings.lowRamMode == mode,
+                        onClick = { viewModel.updateLowRamMode(mode) }
+                    )
+                }
+            }
+
+            Text(
                 if (settings.maxContextTokens == 0) {
-                    "Context Window · Adaptive (auto-scales 2K–16K to chat, PDFs, web & live RAM)"
+                    "Context Window · Adaptive (auto-scales 1K–16K to chat, PDFs, web & live RAM)"
                 } else {
                     "Context Window · Fixed ${settings.maxContextTokens / 1024}K (clamped to device RAM & model limit)"
                 },
@@ -443,7 +472,7 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(0 to "Adaptive", 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K").forEach { (tok, lbl) ->
+                listOf(0 to "Adaptive", 1024 to "1K", 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K").forEach { (tok, lbl) ->
                     CompactPill(
                         text = lbl,
                         selected = settings.maxContextTokens == tok,
@@ -697,6 +726,106 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             }
         }
 
+        // 8b. v2 Scheduled Jobs (WorkManager daily briefings & reminders)
+        MinimalSectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Scheduled Jobs (v2)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Daily web briefings & reminders · ask Neo or add below",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                CompactPill(
+                    text = "Add",
+                    selected = true,
+                    icon = Icons.Default.Add,
+                    onClick = { showAddScheduleDialog = true }
+                )
+            }
+
+            if (scheduledTasks.isEmpty()) {
+                Text(
+                    text = "No scheduled jobs yet. Ask Gemma 4 \"Schedule a daily 8 AM tech news briefing\" or tap Add.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                scheduledTasks.forEach { job ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = job.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = job.scheduleSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    CompactIconButton(
+                                        icon = Icons.Default.PlayArrow,
+                                        contentDescription = "Run scheduled job now",
+                                        onClick = { viewModel.runScheduledTaskNow(job.id) },
+                                        size = 28.dp,
+                                        iconSize = 15.dp
+                                    )
+                                    CompactIconButton(
+                                        icon = Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete scheduled job",
+                                        onClick = { viewModel.deleteScheduledTask(job.id) },
+                                        size = 28.dp,
+                                        iconSize = 15.dp
+                                    )
+                                    Switch(
+                                        checked = job.enabled,
+                                        onCheckedChange = { viewModel.toggleScheduledTask(job.id, it) }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = job.prompt,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (job.lastResultSummary.isNotBlank()) {
+                                Text(
+                                    text = "Last: ${job.lastResultSummary}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 9. Optional Hugging Face Token
         MinimalSectionCard {
             Text("Hugging Face Token (Optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -782,6 +911,16 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
         )
     }
 
+    if (showAddScheduleDialog) {
+        AddScheduledTaskDialog(
+            onDismiss = { showAddScheduleDialog = false },
+            onCreate = { title, prompt, hour, minute, frequency, useWeb ->
+                viewModel.createScheduledTask(title, prompt, hour, minute, frequency, useWeb)
+                showAddScheduleDialog = false
+            }
+        )
+    }
+
     if (showHelpGuide) {
         SettingsWalkthroughSheet(
             onReplayWelcomeTour = { viewModel.replayOnboarding() },
@@ -803,6 +942,127 @@ fun SettingsScreen(viewModel: LocalSideViewModel) {
             onDismiss = { showFeedbackSheet = false }
         )
     }
+}
+
+@Composable
+private fun AddScheduledTaskDialog(
+    onDismiss: () -> Unit,
+    onCreate: (title: String, prompt: String, hour: Int, minute: Int, frequency: TaskFrequency, useWebSearch: Boolean) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var prompt by remember { mutableStateOf("") }
+    var hourText by remember { mutableStateOf("8") }
+    var minuteText by remember { mutableStateOf("00") }
+    var frequency by remember { mutableStateOf(TaskFrequency.DAILY) }
+    var useWebSearch by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("New Scheduled Job", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Job title") },
+                    placeholder = { Text("e.g., Morning Tech News") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it },
+                    label = { Text("Prompt or briefing topic") },
+                    placeholder = { Text("e.g., Top world & AI news headlines today") },
+                    minLines = 2,
+                    maxLines = 3,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = hourText,
+                        onValueChange = { hourText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Hour (0-23)") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = minuteText,
+                        onValueChange = { minuteText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Min (0-59)") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TaskFrequency.entries.forEach { freq ->
+                        CompactPill(
+                            text = freq.label,
+                            selected = frequency == freq,
+                            onClick = { frequency = freq }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Fetch live web briefing",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Switch(
+                        checked = useWebSearch,
+                        onCheckedChange = { useWebSearch = it }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            val canSave = prompt.isNotBlank() || title.isNotBlank()
+            TextButton(
+                enabled = canSave,
+                onClick = {
+                    val h = (hourText.toIntOrNull() ?: 8).coerceIn(0, 23)
+                    val m = (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59)
+                    onCreate(title.trim(), prompt.trim(), h, m, frequency, useWebSearch)
+                }
+            ) {
+                Text("Schedule")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

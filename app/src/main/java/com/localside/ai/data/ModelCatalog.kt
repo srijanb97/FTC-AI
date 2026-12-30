@@ -6,6 +6,7 @@ import com.localside.ai.engine.TensorGeneration
 enum class ModelFamily(val label: String) {
     GEMMA("Gemma"),
     QWEN("Qwen"),
+    LITE("Lite"),
     CUSTOM("Custom")
 }
 
@@ -32,6 +33,8 @@ data class CatalogModelSpec(
     val isTensorNpuVariant: Boolean = false,
     val supportsVision: Boolean = false,
     val supportsAudio: Boolean = false,
+    val preferCpuBackend: Boolean = false,
+    val supportsToolCalling: Boolean = true,
     val badgeText: String? = null,
     val isCustom: Boolean = false
 )
@@ -70,9 +73,11 @@ data class ModelEntry(
 
 object ModelCatalog {
     /**
-     * Returns curated, ungated Apache-2.0 .litertlm models from Hugging Face litert-community.
-     * On Pixel 11 (Tensor G6) and Pixel 10 (Tensor G5), surfaces the AOT Google Tensor NPU build
-     * of Gemma 4 E2B first while keeping universal GPU/CPU models available for all Play Store devices.
+     * Returns curated, ungated .litertlm models from Hugging Face litert-community.
+     * - On Pixel 11 (Tensor G6) and Pixel 10 (Tensor G5), surfaces the AOT Google Tensor NPU build
+     *   of Gemma 4 E2B first while keeping universal GPU/CPU models available.
+     * - On compact-RAM (<=6 GB) phones, prioritizes ultra-light 99M-600M models at the top so
+     *   users immediately pick smooth, zero-lag options.
      */
     fun defaultModelsFor(profile: DeviceHardwareProfile): List<CatalogModelSpec> {
         val list = mutableListOf<CatalogModelSpec>()
@@ -118,8 +123,64 @@ object ModelCatalog {
             )
         }
 
+        // Ultra-compact models designed specifically for 4-6 GB RAM phones (all verified ungated)
+        val smolLm2360m = CatalogModelSpec(
+            id = "smollm2-360m-instruct",
+            name = "SmolLM2 360M (Ultra-Light)",
+            family = ModelFamily.LITE,
+            category = ModelCategory.FAST,
+            parameterLabel = "360M",
+            quantizationLabel = "INT8 · CPU-Optimized",
+            description = "Built for 4–6 GB RAM phones: ~40% lighter compute than 0.6B models for smooth, lag-free offline chat, drafts, and summaries.",
+            fileName = "SmolLM2_360M_instruct.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/SmolLM2-360M-Instruct/resolve/main/SmolLM2_360M_instruct.litertlm",
+            expectedSizeBytes = 373_719_040L,
+            minRecommendedRamGb = 3,
+            contextTokens = 4096,
+            preferCpuBackend = true,
+            supportsToolCalling = false,
+            badgeText = "Best for 4 GB RAM"
+        )
+
+        val lfm25Vl450m = CatalogModelSpec(
+            id = "lfm2.5-vl-450m-int4",
+            name = "LFM2.5-VL 450M (Compact Vision)",
+            family = ModelFamily.LITE,
+            category = ModelCategory.FAST,
+            parameterLabel = "450M",
+            quantizationLabel = "INT4 · Vision · CPU/GPU",
+            description = "Ultra-compact 398 MB vision-language model bringing offline camera & photo understanding to 4–6 GB RAM phones.",
+            fileName = "LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/LFM2.5-VL-450M/resolve/main/LFM2.5-VL-450M_int4_fixB_v0200.litertlm",
+            expectedSizeBytes = 416_989_184L,
+            minRecommendedRamGb = 4,
+            contextTokens = 4096,
+            supportsVision = true,
+            preferCpuBackend = true,
+            supportsToolCalling = false,
+            badgeText = "4 GB RAM · Vision"
+        )
+
+        val klm16Micro = CatalogModelSpec(
+            id = "klm-1.6-chat-99m",
+            name = "KLM 1.6 Chat (99M Micro)",
+            family = ModelFamily.LITE,
+            category = ModelCategory.FAST,
+            parameterLabel = "99M",
+            quantizationLabel = "INT8 · CPU Micro",
+            description = "Tiny 106 MB hybrid chat model for extreme low-RAM (3–4 GB) phones with instant load times and minimal battery/memory footprint.",
+            fileName = "KLM-1.6-Chat_int8.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/KLM-1.6-Chat/resolve/main/KLM-1.6-Chat_int8.litertlm",
+            expectedSizeBytes = 111_163_776L,
+            minRecommendedRamGb = 2,
+            contextTokens = 4096,
+            preferCpuBackend = true,
+            supportsToolCalling = false,
+            badgeText = "106 MB · Ultra-Tiny"
+        )
+
         // 2. Universal Qwen 3 0.6B — tiny 328 MB starter for instant testing & side-by-side on ANY phone
-        list += CatalogModelSpec(
+        val qwen3Starter = CatalogModelSpec(
             id = "qwen3-0.6b-int4",
             name = "Qwen 3 0.6B (Fast INT4)",
             family = ModelFamily.QWEN,
@@ -132,8 +193,19 @@ object ModelCatalog {
             expectedSizeBytes = 343_490_560L,
             minRecommendedRamGb = 4,
             contextTokens = 4096,
+            supportsToolCalling = false,
             badgeText = "Fast Starter"
         )
+
+        if (profile.isCompactRamDevice) {
+            // Put smooth 3-4 GB models right at the top on <=6 GB RAM phones
+            list += smolLm2360m
+            list += lfm25Vl450m
+            list += qwen3Starter
+            list += klm16Micro
+        } else {
+            list += qwen3Starter
+        }
 
         // 3. Universal Gemma 4 E2B — runs on GPU + CPU on every Play Store device with Vision & Audio!
         list += CatalogModelSpec(
@@ -222,6 +294,13 @@ object ModelCatalog {
             supportsAudio = true,
             badgeText = "12 GB+ · Vision · Audio"
         )
+
+        if (!profile.isCompactRamDevice) {
+            // Keep ultra-compact models available on 8-16 GB phones too (great for ultra-fast offline/battery mode)
+            list += smolLm2360m
+            list += lfm25Vl450m
+            list += klm16Micro
+        }
 
         return list
     }

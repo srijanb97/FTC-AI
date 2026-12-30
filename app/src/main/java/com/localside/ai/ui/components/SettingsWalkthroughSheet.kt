@@ -83,24 +83,24 @@ private val SettingsGuideItems = listOf(
     ),
     SettingGuideItem(
         icon = Icons.Default.Bolt,
-        title = "Adaptive Context Window & Max Reply Length",
-        recommended = "Adaptive · Auto",
-        whatItIs = "• Adaptive Context Window automatically picks the best short-term memory size (2K–16K) for your phone's live free RAM, your model's capability, and your task (quick chat vs. PDFs, deep web search, or long threads).\n• Max Reply Length caps how long a single response can be.",
-        whatChangingDoes = "• Adaptive (Recommended): Starts lean for instant loading, automatically expands upward (4K → 8K → 16K) on supported models as chats grow, scales web/PDF excerpts to fit, and seamlessly refreshes memory if a model's hard limit is reached.\n• Fixed (2K–16K): Pins a specific ceiling (still RAM-protected so your phone never crashes)."
+        title = "Low-RAM / Lite Mode & Adaptive Context (1K–16K)",
+        recommended = "Low-RAM Auto · Adaptive Context",
+        whatItIs = "• Low-RAM Mode automatically activates on phones with ≤6 GB RAM: uses CPU-first execution (preventing GPU shader memory spikes), lowers background thread priority so scrolling/typing stays smooth, starts at 1K–2K context, skips heavy tool schemas on tiny models, and frees RAM when you switch apps.\n• Adaptive Context Window auto-scales from 1K to 16K based on free RAM and task size.",
+        whatChangingDoes = "• Low-RAM Auto (Recommended): Automatically protects 4–6 GB phones from lag while letting 8–16 GB phones run at full GPU/NPU speed.\n• Low-RAM On/Off: Lets you manually force Lite Mode on any phone to save battery/RAM, or disable it to experiment with GPU."
     ),
     SettingGuideItem(
         icon = Icons.Default.Bolt,
         title = "Speculative Decoding & Activation Precision",
         recommended = "Adaptive · Auto",
         whatItIs = "Under-the-hood speed and math settings for the AI engine.\n• Speculative Decoding guesses multiple words ahead to speed up Gemma 4.\n• Activation Precision chooses between fast 16-bit math (FP16) and extra-exact 32-bit math (FP32).",
-        whatChangingDoes = "• Speculative Decoding ON/Adaptive boosts speed with zero quality loss on supported models.\n• FP16 runs faster and uses less battery/RAM; FP32 is slightly slower and only needed if you notice weird symbols on an older device."
+        whatChangingDoes = "• Speculative Decoding ON/Adaptive boosts speed with zero quality loss on supported models (automatically paused in Low-RAM Mode).\n• FP16 runs faster and uses less battery/RAM; FP32 is slightly slower and only needed if you notice weird symbols on an older device."
     ),
     SettingGuideItem(
         icon = Icons.Default.Memory,
         title = "Accelerator (Hardware)",
         recommended = "Auto",
         whatItIs = "Chooses which chip inside your phone runs the AI: your dedicated AI chip (Google Tensor NPU on Pixel 10/11), your graphics chip (GPU), or your main processor (CPU).",
-        whatChangingDoes = "Auto always picks the fastest chip your phone and model support. Only change this to GPU or CPU if you want to compare speeds or troubleshoot an experimental model."
+        whatChangingDoes = "Auto picks Tensor NPU on Pixel 10/11, GPU on 8 GB+ phones, and smooth CPU (XNNPACK) on ≤6 GB phones. Only override to GPU or CPU if you want to compare speeds."
     ),
     SettingGuideItem(
         icon = Icons.Default.Public,
@@ -111,10 +111,10 @@ private val SettingsGuideItems = listOf(
     ),
     SettingGuideItem(
         icon = Icons.Default.Extension,
-        title = "MCP Servers (AI Tools & Plug-ins)",
-        recommended = "Master switch ON · Built-in Device Tools ON",
-        whatItIs = "MCP (Model Context Protocol) gives your AI safe plug-in tools — including live clock, exact calculator math, battery/device status, on-demand web search & focused webpage reading, or remote docs servers like DeepWiki.",
-        whatChangingDoes = "Use the master switch right here in Settings to turn MCP tools ON or OFF globally (kept out of the chat query box for a clean workspace). When ON, you can toggle individual servers or add custom remote MCP servers."
+        title = "MCP Tools, Android Actions & Scheduled Jobs (v2)",
+        recommended = "Master switch ON · Built-in Tools & Android Actions ON",
+        whatItIs = "Gives capable models (Gemma 4, Qwen 2.5) safe local tools:\n• Neo Device Tools: live clock, exact math, battery/network status, web search & page reader.\n• Neo Android Actions: set alarms, start timers, open Maps navigation, pre-fill Calendar events, and schedule recurring daily/weekday/weekly AI briefings & reminders via WorkManager.",
+        whatChangingDoes = "Toggle individual tool groups on/off here, or manage your scheduled daily jobs directly in Settings → Scheduled Jobs (run now, pause, or delete anytime). Automatically skipped on ultra-tiny <1B models to keep responses fast."
     ),
     SettingGuideItem(
         icon = Icons.Default.Key,

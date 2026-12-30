@@ -1,6 +1,7 @@
 package com.localside.ai.engine
 
 import android.content.Context
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.google.ai.edge.litertlm.ActivationDataType
@@ -72,7 +73,21 @@ class LocalInferenceEngine(
 ) {
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "LocalSide-LiteRT-LM").apply { isDaemon = true }
+        Thread(
+            {
+                runCatching {
+                    Process.setThreadPriority(
+                        if (hardwareProfile.isCompactRamDevice) {
+                            Process.THREAD_PRIORITY_BACKGROUND
+                        } else {
+                            Process.THREAD_PRIORITY_LESS_FAVORABLE
+                        }
+                    )
+                }
+                runnable.run()
+            },
+            "LocalSide-LiteRT-LM"
+        ).apply { isDaemon = true }
     }
     private val dispatcher: CoroutineDispatcher = executor.asCoroutineDispatcher()
     private val mutex = Mutex()
@@ -83,6 +98,8 @@ class LocalInferenceEngine(
     private var currentModelPath: String? = null
     private var currentModelName: String? = null
     private var currentIsTensorNpuModel: Boolean = false
+    private var currentModelPrefersCpu: Boolean = false
+    private var currentLowRamMode: Boolean = hardwareProfile.isCompactRamDevice
     private var currentCatalogContextTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT
     private var currentBackendPreference: BackendPreference = BackendPreference.AUTO
     private var currentBackend: ActiveBackend? = null
@@ -135,9 +152,18 @@ class LocalInferenceEngine(
         modelCatalogContextTokens: Int = AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT,
         contextDemand: ContextDemand = ContextDemand(),
         explicitAdaptiveContextOverride: Int? = null,
+        lowRamMode: Boolean = hardwareProfile.isCompactRamDevice,
+        modelPrefersCpu: Boolean = false,
         forceReload: Boolean = false
     ): Result<ActiveBackend> = withContext(dispatcher) {
         mutex.withLock {
+            // Dynamically tune background priority whenever Low-RAM mode changes
+            runCatching {
+                Process.setThreadPriority(
+                    if (lowRamMode) Process.THREAD_PRIORITY_BACKGROUND else Process.THREAD_PRIORITY_LESS_FAVORABLE
+                )
+            }
+
             val file = File(modelPath)
             if (!file.exists() || file.length() <= 0L) {
                 val msg = "Model file not found on device: $modelName"
@@ -155,6 +181,8 @@ class LocalInferenceEngine(
                 currentModelPath == modelPath &&
                 currentBackend != null &&
                 currentRuntimeTuning == runtimeTuning &&
+                currentLowRamMode == lowRamMode &&
+                currentModelPrefersCpu == modelPrefersCpu &&
                 (!supportsVision || currentRequestedVision) &&
                 (!supportsAudio || currentRequestedAudio)
             ) {
@@ -192,7 +220,9 @@ class LocalInferenceEngine(
             val candidates = BackendSelector.resolveBackendOrder(
                 isTensorNpuModel = isTensorNpuModel,
                 hardwareProfile = hardwareProfile,
-                preference = backendPreference
+                preference = backendPreference,
+                preferCpuForLowRam = lowRamMode,
+                modelPrefersCpu = modelPrefersCpu
             )
             if (candidates.isEmpty()) {
                 val msg = "$modelName is compiled specifically for Google Tensor NPU and cannot run on ${hardwareProfile.shortHardwareSummary}. Download a Universal (GPU/CPU) model instead."
@@ -238,7 +268,7 @@ class LocalInferenceEngine(
             }
             val effectiveSupportsAudio = probedHasAudio ?: supportsAudio
             val modelCapTokens = (probedMaxContext ?: modelCatalogContextTokens)
-                .coerceAtLeast(AdaptiveContextPlanner.DEFAULT_FALLBACK_CONTEXT)
+                .coerceAtLeast(1024)
             val isDynamicModel = probedDynamicContext ?: !isTensorNpuModel
 
             // Sample live device RAM and plan adaptive (or manual) context window size
@@ -251,10 +281,11 @@ class LocalInferenceEngine(
                 modelSizeBytes = file.length(),
                 memory = liveMemory,
                 demand = contextDemand,
-                multimodalActive = supportsVision || effectiveSupportsAudio
+                multimodalActive = supportsVision || effectiveSupportsAudio,
+                lowRamMode = lowRamMode
             )
             val contextPlan = if (explicitAdaptiveContextOverride != null && initialPlan.passMaxNumTokensToEngine) {
-                val upgraded = explicitAdaptiveContextOverride.coerceIn(2048, initialPlan.maxSafeTokens)
+                val upgraded = explicitAdaptiveContextOverride.coerceIn(1024, initialPlan.maxSafeTokens)
                 initialPlan.copy(
                     targetTokens = upgraded,
                     canExpandAtRuntime = initialPlan.isAdaptive && upgraded < initialPlan.maxSafeTokens,
@@ -428,6 +459,8 @@ class LocalInferenceEngine(
                             currentModelPath = modelPath
                             currentModelName = modelName
                             currentIsTensorNpuModel = isTensorNpuModel
+                            currentModelPrefersCpu = modelPrefersCpu
+                            currentLowRamMode = lowRamMode
                             currentCatalogContextTokens = modelCatalogContextTokens
                             currentBackendPreference = backendPreference
                             currentBackend = candidate
@@ -483,6 +516,7 @@ class LocalInferenceEngine(
                                 statusMessage = buildString {
                                     append("Ready on ${candidate.badgeLabel}")
                                     append(" · ${AdaptiveContextPlanner.formatK(learnedContextLimit)}")
+                                    if (lowRamMode) append(" · Lite")
                                     if (modality.visionActive) append(" · Vision")
                                     if (modality.audioActive) append(" · Audio")
                                     if (attachedToolCount > 0) append(" · $attachedToolCount MCP")
@@ -490,7 +524,7 @@ class LocalInferenceEngine(
                             )
                             Log.i(
                                 TAG,
-                                "Loaded $modelName on ${candidate.badgeLabel} (ctx=$learnedContextLimit/${currentMaxSafeContextTokens}, vision=${modality.visionActive}, audio=${modality.audioActive}, mcpTools=$attachedToolCount)"
+                                "Loaded $modelName on ${candidate.badgeLabel} (ctx=$learnedContextLimit/${currentMaxSafeContextTokens}, lowRam=$lowRamMode, vision=${modality.visionActive}, audio=${modality.audioActive}, mcpTools=$attachedToolCount)"
                             )
                             return@withLock Result.success(candidate)
                         } catch (e: Throwable) {
@@ -532,7 +566,7 @@ class LocalInferenceEngine(
     }
 
     /**
-     * Attempts to expand the active engine's context window to the next safe tier (e.g., 4K -> 8K -> 16K)
+     * Attempts to expand the active engine's context window to the next safe tier (e.g., 1K -> 2K or 4K -> 8K -> 16K)
      * before falling back to sliding-window compaction. Re-checks live free RAM so expansion is always
      * OOM-safe. Returns the newly active context limit in tokens, or `null` if expansion is unavailable.
      */
@@ -550,6 +584,8 @@ class LocalInferenceEngine(
             val modelName: String,
             val modelPath: String,
             val isNpu: Boolean,
+            val prefersCpu: Boolean,
+            val lowRam: Boolean,
             val vision: Boolean,
             val audio: Boolean,
             val backendPref: BackendPreference,
@@ -568,7 +604,8 @@ class LocalInferenceEngine(
                     memory = liveMemory,
                     modelSizeBytes = File(path).length(),
                     modelCapTokens = currentModelCapTokens,
-                    multimodalActive = currentVisionEnabled || currentAudioEnabled
+                    multimodalActive = currentVisionEnabled || currentAudioEnabled,
+                    lowRamMode = currentLowRamMode
                 ).coerceAtMost(currentMaxSafeContextTokens)
 
                 val candidateNext = AdaptiveContextPlanner.planRuntimeExpansion(
@@ -584,6 +621,8 @@ class LocalInferenceEngine(
                     modelName = modelName,
                     modelPath = path,
                     isNpu = currentIsTensorNpuModel,
+                    prefersCpu = currentModelPrefersCpu,
+                    lowRam = currentLowRamMode,
                     vision = currentRequestedVision,
                     audio = currentRequestedAudio,
                     backendPref = currentBackendPreference,
@@ -611,6 +650,8 @@ class LocalInferenceEngine(
             seedHistory = recentTurns,
             modelCatalogContextTokens = snapshot.catalogCtx,
             explicitAdaptiveContextOverride = snapshot.nextTier,
+            lowRamMode = snapshot.lowRam,
+            modelPrefersCpu = snapshot.prefersCpu,
             forceReload = true
         )
         return if (reloadRes.isSuccess && _state.value.estimatedContextLimit > 0) {
@@ -799,6 +840,10 @@ class LocalInferenceEngine(
                         )
                     }
 
+                    val streamThrottleMs = if (currentLowRamMode) 110L else 65L
+                    var lastUiEmitMs = 0L
+                    var pendingDelta = StringBuilder()
+
                     stream
                         .catch { err -> throw err }
                         .collect { message ->
@@ -806,8 +851,10 @@ class LocalInferenceEngine(
                             val textDelta = message.toString()
 
                             if (thoughtDelta.isNotEmpty() || textDelta.isNotEmpty()) {
-                                if (firstTokenMs == 0L) {
-                                    firstTokenMs = SystemClock.elapsedRealtime() - startMs
+                                val nowMs = SystemClock.elapsedRealtime()
+                                val isFirstChunk = firstTokenMs == 0L
+                                if (isFirstChunk) {
+                                    firstTokenMs = nowMs - startMs
                                 }
                                 chunkCount++
                                 if (thoughtDelta.isNotEmpty()) {
@@ -815,21 +862,26 @@ class LocalInferenceEngine(
                                 }
                                 if (textDelta.isNotEmpty()) {
                                     answerBuilder.append(textDelta)
+                                    pendingDelta.append(textDelta)
                                 }
-                                val (mergedThought, cleanAnswer) = splitThoughtAndAnswer(
-                                    channelThought = thoughtBuilder.toString(),
-                                    rawAnswer = answerBuilder.toString()
-                                )
-                                trySend(
-                                    StreamEvent.Token(
-                                        delta = textDelta,
-                                        accumulated = composeDisplayContent(
-                                            thought = mergedThought,
-                                            answer = cleanAnswer
-                                        ),
-                                        thought = mergedThought
+                                if (isFirstChunk || (nowMs - lastUiEmitMs) >= streamThrottleMs) {
+                                    lastUiEmitMs = nowMs
+                                    val (mergedThought, cleanAnswer) = splitThoughtAndAnswer(
+                                        channelThought = thoughtBuilder.toString(),
+                                        rawAnswer = answerBuilder.toString()
                                     )
-                                )
+                                    trySend(
+                                        StreamEvent.Token(
+                                            delta = pendingDelta.toString(),
+                                            accumulated = composeDisplayContent(
+                                                thought = mergedThought,
+                                                answer = cleanAnswer
+                                            ),
+                                            thought = mergedThought
+                                        )
+                                    )
+                                    pendingDelta = StringBuilder()
+                                }
                             }
                         }
 
@@ -914,6 +966,29 @@ class LocalInferenceEngine(
             if (generating) {
                 runCatching { conversation?.cancelProcess() }
             }
+        }
+    }
+
+    /**
+     * Releases loaded model weights immediately on the background executor ONLY when idle
+     * (never interrupting an active reply). Triggered by [LocalSideApplication.onTrimMemory]
+     * so Android reclaims RAM promptly on tight-memory phones.
+     */
+    fun unloadIfIdle(reason: String) {
+        if (generating) return
+        executor.execute {
+            if (generating || engine == null) return@execute
+            Log.i(TAG, "Auto-unloading idle model ($reason)")
+            runCatching {
+                conversation?.close()
+                conversation = null
+                engine?.close()
+                engine = null
+            }
+            currentBackend = null
+            currentSessionTag = ""
+            imagesSentInConversation = 0
+            _state.value = LoadedModelState(statusMessage = reason)
         }
     }
 

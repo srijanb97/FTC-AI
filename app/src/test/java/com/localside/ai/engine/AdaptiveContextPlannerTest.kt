@@ -59,7 +59,7 @@ class AdaptiveContextPlannerTest {
     }
 
     @Test
-    fun `tight RAM or Android lowMemory guard clamps context to 2K safely`() {
+    fun `tight RAM or Android lowMemory guard clamps context to 1K safely`() {
         val tightPlan = AdaptiveContextPlanner.planInitialWindow(
             userMaxContextTokens = 0,
             isTensorNpuModel = false,
@@ -70,8 +70,8 @@ class AdaptiveContextPlannerTest {
             demand = ContextDemand(hasDocument = true, documentTotalChars = 20000),
             multimodalActive = true
         )
-        assertEquals(2048, tightPlan.targetTokens)
-        assertEquals(2048, tightPlan.maxSafeTokens)
+        assertEquals(1024, tightPlan.targetTokens)
+        assertEquals(1024, tightPlan.maxSafeTokens)
         assertFalse(tightPlan.canExpandAtRuntime)
 
         val lowMemPlan = AdaptiveContextPlanner.planInitialWindow(
@@ -84,7 +84,7 @@ class AdaptiveContextPlannerTest {
             demand = ContextDemand(),
             multimodalActive = false
         )
-        assertEquals(2048, lowMemPlan.targetTokens)
+        assertEquals(1024, lowMemPlan.targetTokens)
     }
 
     @Test
@@ -148,22 +148,25 @@ class AdaptiveContextPlannerTest {
     @Test
     fun `fallback token ladder steps down gracefully and grounding budgets scale monotonically`() {
         assertEquals(
-            listOf(16384, 8192, 4096, 2048, null),
+            listOf(16384, 8192, 4096, 2048, 1024, null),
             AdaptiveContextPlanner.buildFallbackTokenLadder(16384)
         )
         assertEquals(
-            listOf(4096, 2048, null),
+            listOf(4096, 2048, 1024, null),
             AdaptiveContextPlanner.buildFallbackTokenLadder(4096)
         )
 
+        val b1k = AdaptiveContextPlanner.groundingBudgetsFor(1024)
         val b2k = AdaptiveContextPlanner.groundingBudgetsFor(2048)
         val b4k = AdaptiveContextPlanner.groundingBudgetsFor(4096)
         val b8k = AdaptiveContextPlanner.groundingBudgetsFor(8192)
         val b16k = AdaptiveContextPlanner.groundingBudgetsFor(16384)
 
+        assertTrue(b1k.maxWebGroundingChars < b2k.maxWebGroundingChars)
         assertTrue(b2k.maxWebGroundingChars < b4k.maxWebGroundingChars)
         assertTrue(b4k.maxWebGroundingChars < b8k.maxWebGroundingChars)
         assertTrue(b8k.maxWebGroundingChars < b16k.maxWebGroundingChars)
+        assertTrue(b1k.maxDocumentChars < b2k.maxDocumentChars)
         assertTrue(b2k.maxDocumentChars < b4k.maxDocumentChars)
         assertTrue(b4k.maxDocumentChars < b8k.maxDocumentChars)
         assertTrue(b8k.maxDocumentChars < b16k.maxDocumentChars)

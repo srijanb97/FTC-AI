@@ -87,6 +87,7 @@ import com.localside.ai.ui.components.WebSourcesStrip
 import com.localside.ai.ui.components.rememberMediaPickerController
 import com.localside.ai.ui.viewmodel.AppTab
 import com.localside.ai.ui.viewmodel.LocalSideViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,11 +144,14 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
         }
     }
 
-    // Smoothly keep the bottom of the growing streaming bubble visible without jumping up to its top
+    // Smoothly keep the bottom of the growing streaming bubble visible without thrashing layout
     LaunchedEffect(chatState.streamingReply.length, chatState.isGenerating) {
         if (chatState.isGenerating && autoFollowBottom && !listState.isScrollInProgress) {
-            val anchorIndex = chatState.messages.size + 1
-            listState.scrollToItem(anchorIndex)
+            delay(70)
+            if (autoFollowBottom && !listState.isScrollInProgress) {
+                val anchorIndex = chatState.messages.size + 1
+                listState.scrollToItem(anchorIndex)
+            }
         }
     }
 

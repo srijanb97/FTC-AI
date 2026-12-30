@@ -2,8 +2,10 @@ package com.localside.ai.data
 
 import android.content.Context
 import com.localside.ai.engine.BackendPreference
+import com.localside.ai.engine.DeviceHardwareProfile
 import com.localside.ai.engine.EngineRuntimeTuning
 import com.localside.ai.engine.GenerationTuning
+import com.localside.ai.engine.LowRamModePreference
 import com.localside.ai.engine.PrecisionPreference
 import com.localside.ai.engine.RepetitionGuard
 import com.localside.ai.engine.SamplingParameters
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class AppSettings(
     val backendPreference: BackendPreference = BackendPreference.AUTO,
+    val lowRamMode: LowRamModePreference = LowRamModePreference.AUTO,
     val selectedChatModelId: String? = null,
     val compareModelAId: String? = null,
     val compareModelBId: String? = null,
@@ -28,7 +31,7 @@ data class AppSettings(
     val thinkingEnabled: Boolean = false,
     val thinkingBudget: Int = 512,
     val repetitionGuard: RepetitionGuard = RepetitionGuard.LIGHT,
-    val maxContextTokens: Int = 0, // 0 = model default (or 2048, 4096, 8192, 16384)
+    val maxContextTokens: Int = 0, // 0 = Adaptive (or 1024, 2048, 4096, 8192, 16384)
     val maxOutputTokens: Int = 0, // 0 = auto (or 256, 512, 1024, 2048)
     val speculativeMode: SpeculativePreference = SpeculativePreference.ADAPTIVE,
     val activationPrecision: PrecisionPreference = PrecisionPreference.AUTO,
@@ -44,6 +47,12 @@ data class AppSettings(
     val completedReplyCount: Int = 0,
     val lastReviewPromptAtMs: Long = 0L
 ) {
+    fun isLowRamActive(profile: DeviceHardwareProfile): Boolean = when (lowRamMode) {
+        LowRamModePreference.ON -> true
+        LowRamModePreference.OFF -> false
+        LowRamModePreference.AUTO -> profile.isCompactRamDevice
+    }
+
     fun resolvedSystemPrompt(): String {
         return if (persona == SystemPersona.CUSTOM && customSystemPrompt.isNotBlank()) {
             customSystemPrompt.trim()
@@ -58,16 +67,20 @@ data class AppSettings(
         temperature = temperature.toDouble().coerceIn(0.05, 1.5)
     )
 
-    fun toGenerationTuning(): GenerationTuning = GenerationTuning(
+    fun toGenerationTuning(lowRamActive: Boolean = false): GenerationTuning = GenerationTuning(
         thinkingEnabled = thinkingEnabled,
-        thinkingBudget = thinkingBudget,
+        thinkingBudget = if (lowRamActive) thinkingBudget.coerceAtMost(256) else thinkingBudget,
         repetitionGuard = repetitionGuard,
-        maxOutputTokens = maxOutputTokens
+        maxOutputTokens = if (lowRamActive && maxOutputTokens == 0) 512 else maxOutputTokens
     )
 
-    fun toEngineRuntimeTuning(): EngineRuntimeTuning = EngineRuntimeTuning(
+    fun toEngineRuntimeTuning(lowRamActive: Boolean = false): EngineRuntimeTuning = EngineRuntimeTuning(
         maxContextTokens = maxContextTokens,
-        speculative = speculativeMode,
+        speculative = if (lowRamActive && speculativeMode == SpeculativePreference.ADAPTIVE) {
+            SpeculativePreference.OFF
+        } else {
+            speculativeMode
+        },
         precision = activationPrecision
     )
 }
@@ -81,6 +94,9 @@ class SettingsStore(context: Context) {
         val backend = runCatching {
             BackendPreference.valueOf(prefs.getString(KEY_BACKEND, BackendPreference.AUTO.name)!!)
         }.getOrDefault(BackendPreference.AUTO)
+        val lowRam = runCatching {
+            LowRamModePreference.valueOf(prefs.getString(KEY_LOW_RAM_MODE, LowRamModePreference.AUTO.name)!!)
+        }.getOrDefault(LowRamModePreference.AUTO)
         val repGuard = runCatching {
             RepetitionGuard.valueOf(prefs.getString(KEY_REP_GUARD, RepetitionGuard.LIGHT.name)!!)
         }.getOrDefault(RepetitionGuard.LIGHT)
@@ -96,6 +112,7 @@ class SettingsStore(context: Context) {
 
         return AppSettings(
             backendPreference = backend,
+            lowRamMode = lowRam,
             selectedChatModelId = prefs.getString(KEY_CHAT_MODEL, null),
             compareModelAId = prefs.getString(KEY_COMPARE_A, null),
             compareModelBId = prefs.getString(KEY_COMPARE_B, null),
@@ -130,6 +147,7 @@ class SettingsStore(context: Context) {
         val updated = transform(_settings.value)
         prefs.edit()
             .putString(KEY_BACKEND, updated.backendPreference.name)
+            .putString(KEY_LOW_RAM_MODE, updated.lowRamMode.name)
             .putString(KEY_CHAT_MODEL, updated.selectedChatModelId)
             .putString(KEY_COMPARE_A, updated.compareModelAId)
             .putString(KEY_COMPARE_B, updated.compareModelBId)
@@ -164,6 +182,7 @@ class SettingsStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "localside_prefs"
         private const val KEY_BACKEND = "backend_preference"
+        private const val KEY_LOW_RAM_MODE = "low_ram_mode"
         private const val KEY_CHAT_MODEL = "chat_model_id"
         private const val KEY_COMPARE_A = "compare_model_a"
         private const val KEY_COMPARE_B = "compare_model_b"

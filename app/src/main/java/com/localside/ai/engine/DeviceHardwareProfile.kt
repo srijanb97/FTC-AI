@@ -28,6 +28,9 @@ data class DeviceHardwareProfile(
     val ramTier: RamTier,
     val supportsTensorNpu: Boolean
 ) {
+    val isCompactRamDevice: Boolean
+        get() = ramTier == RamTier.COMPACT
+
     val shortHardwareSummary: String
         get() = buildString {
             if (supportsTensorNpu) {

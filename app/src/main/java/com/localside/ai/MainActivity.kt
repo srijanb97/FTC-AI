@@ -84,11 +84,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {
                 viewModel.handleIncomingSharedText(sharedText)
+                return
             }
+        }
+        val openSessionId = intent.getLongExtra(
+            com.localside.ai.scheduler.ScheduledTaskWorker.EXTRA_OPEN_SESSION_ID,
+            -1L
+        )
+        val scheduledPrompt = intent.getStringExtra(
+            com.localside.ai.scheduler.ScheduledTaskWorker.EXTRA_RUN_SCHEDULED_PROMPT
+        )
+        if (openSessionId > 0L || !scheduledPrompt.isNullOrBlank()) {
+            viewModel.handleScheduledNotificationTap(
+                sessionId = openSessionId.takeIf { it > 0L },
+                promptToRun = scheduledPrompt
+            )
+            intent.removeExtra(com.localside.ai.scheduler.ScheduledTaskWorker.EXTRA_OPEN_SESSION_ID)
+            intent.removeExtra(com.localside.ai.scheduler.ScheduledTaskWorker.EXTRA_RUN_SCHEDULED_PROMPT)
         }
     }
 }

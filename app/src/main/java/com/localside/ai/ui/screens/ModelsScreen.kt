@@ -74,6 +74,7 @@ import kotlinx.coroutines.launch
 
 private enum class CatalogFilter(val label: String) {
     ALL("All"),
+    LITE("Lite ≤4GB"),
     DOWNLOADED("Ready"),
     GEMMA("Gemma"),
     QWEN("Qwen"),
@@ -114,6 +115,7 @@ fun ModelsScreen(viewModel: LocalSideViewModel) {
     val filteredModels = remember(models, activeFilter) {
         when (activeFilter) {
             CatalogFilter.ALL -> models
+            CatalogFilter.LITE -> models.filter { it.spec.minRecommendedRamGb <= 4 }
             CatalogFilter.DOWNLOADED -> models.filter { it.isReady }
             CatalogFilter.GEMMA -> models.filter { it.spec.family == ModelFamily.GEMMA }
             CatalogFilter.QWEN -> models.filter { it.spec.family == ModelFamily.QWEN }
@@ -235,7 +237,9 @@ private fun ModelCatalogCard(
 ) {
     val spec = entry.spec
     val progress = entry.downloadProgress
-    val tightRam = deviceRamGb > 0 && deviceRamGb < spec.minRecommendedRamGb - 1
+    val isCompactDevice = deviceRamGb > 0 && deviceRamGb < 6.5
+    val tightRam = deviceRamGb > 0 && deviceRamGb < (spec.minRecommendedRamGb - 0.5)
+    val smoothForCompact = isCompactDevice && spec.minRecommendedRamGb <= 4
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -375,9 +379,16 @@ private fun ModelCatalogCard(
 
             if (tightRam) {
                 Text(
-                    text = "Needs ${spec.minRecommendedRamGb} GB+ RAM for best speed",
+                    text = "May lag on ${String.format(java.util.Locale.US, "%.0f", deviceRamGb)} GB RAM · needs ${spec.minRecommendedRamGb} GB+",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error
+                )
+            } else if (smoothForCompact) {
+                Text(
+                    text = "${spec.badgeText ?: "Ultra-Light"} · Smooth on this phone",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    fontWeight = FontWeight.Medium
                 )
             }
 

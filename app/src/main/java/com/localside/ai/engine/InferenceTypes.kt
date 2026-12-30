@@ -126,6 +126,12 @@ sealed interface StreamEvent {
     data class Error(val message: String) : StreamEvent
 }
 
+enum class LowRamModePreference(val label: String) {
+    AUTO("Auto"),
+    ON("On"),
+    OFF("Off")
+}
+
 object BackendSelector {
     /**
      * Builds an ordered list of hardware backends to attempt for a given model and device.
@@ -133,12 +139,15 @@ object BackendSelector {
      * AOT-compiled Google Tensor NPU bundles (`*_Google_Tensor_G*.litertlm`) only contain NPU
      * dispatch signatures and cannot run on CPU/GPU, so they strictly target [ActiveBackend.TENSOR_NPU]
      * rather than falling back to GPU/CPU (which would fail with "Signature not found: decode").
-     * Universal bundles cleanly fall back through GPU -> CPU on all Play Store devices.
+     * On compact-RAM (<6.5 GB) phones or CPU-first micro models in AUTO mode, CPU (XNNPACK) runs
+     * first to avoid OpenCL shader RAM spikes and SurfaceFlinger UI contention.
      */
     fun resolveBackendOrder(
         isTensorNpuModel: Boolean,
         hardwareProfile: DeviceHardwareProfile,
-        preference: BackendPreference
+        preference: BackendPreference,
+        preferCpuForLowRam: Boolean = false,
+        modelPrefersCpu: Boolean = false
     ): List<ActiveBackend> {
         if (isTensorNpuModel) {
             return if (hardwareProfile.supportsTensorNpu) {
@@ -149,9 +158,15 @@ object BackendSelector {
         }
         return when (preference) {
             BackendPreference.CPU -> listOf(ActiveBackend.CPU)
-            BackendPreference.GPU,
+            BackendPreference.GPU -> listOf(ActiveBackend.GPU, ActiveBackend.CPU)
             BackendPreference.TENSOR_NPU,
-            BackendPreference.AUTO -> listOf(ActiveBackend.GPU, ActiveBackend.CPU)
+            BackendPreference.AUTO -> {
+                if (preferCpuForLowRam || modelPrefersCpu) {
+                    listOf(ActiveBackend.CPU)
+                } else {
+                    listOf(ActiveBackend.GPU, ActiveBackend.CPU)
+                }
+            }
         }
     }
 }

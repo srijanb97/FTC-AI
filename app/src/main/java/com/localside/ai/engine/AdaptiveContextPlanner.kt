@@ -86,7 +86,7 @@ data class ContextWindowPlan(
  *    grounding budgets proportionally to the active window.
  */
 object AdaptiveContextPlanner {
-    val TIERS = listOf(2048, 4096, 8192, 16384)
+    val TIERS = listOf(1024, 2048, 4096, 8192, 16384)
     const val DEFAULT_FALLBACK_CONTEXT = 4096
 
     /**
@@ -96,15 +96,21 @@ object AdaptiveContextPlanner {
         memory: MemorySnapshot,
         modelSizeBytes: Long,
         modelCapTokens: Int,
-        multimodalActive: Boolean
+        multimodalActive: Boolean,
+        lowRamMode: Boolean = false
     ): Int {
-        val normalizedModelCap = modelCapTokens.coerceAtLeast(2048)
+        val normalizedModelCap = modelCapTokens.coerceAtLeast(1024)
         val modelSizeGb = modelSizeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
         val multimodalMarginGb = if (multimodalActive) 0.45 else 0.0
         val effectiveAvailGb = (memory.availableRamGb - multimodalMarginGb).coerceAtLeast(0.0)
 
         val ramCeiling = when {
-            memory.isLowMemory || effectiveAvailGb < 1.3 -> 2048
+            memory.isLowMemory || effectiveAvailGb < 1.0 -> 1024
+            lowRamMode -> when {
+                effectiveAvailGb < 1.35 || (memory.totalRamGb < 4.6 && modelSizeGb >= 0.45) -> 1024
+                else -> 2048
+            }
+            effectiveAvailGb < 1.3 -> 2048
             memory.totalRamGb < 6.5 || effectiveAvailGb < 2.2 -> {
                 if (modelSizeGb >= 2.2) 2048 else 4096
             }
@@ -118,13 +124,13 @@ object AdaptiveContextPlanner {
         }
 
         val capped = min(ramCeiling, normalizedModelCap)
-        return TIERS.lastOrNull { it <= capped } ?: min(2048, normalizedModelCap)
+        return TIERS.lastOrNull { it <= capped } ?: min(1024, normalizedModelCap)
     }
 
     /**
      * Plans the initial context window when loading a model.
      *
-     * @param userMaxContextTokens `0` for Adaptive mode, or a manual fixed target (`2048`..`16384`).
+     * @param userMaxContextTokens `0` for Adaptive mode, or a manual fixed target (`1024`..`16384`).
      */
     fun planInitialWindow(
         userMaxContextTokens: Int,
@@ -134,14 +140,16 @@ object AdaptiveContextPlanner {
         modelSizeBytes: Long,
         memory: MemorySnapshot,
         demand: ContextDemand,
-        multimodalActive: Boolean
+        multimodalActive: Boolean,
+        lowRamMode: Boolean = false
     ): ContextWindowPlan {
-        val safeModelCap = modelCapTokens.coerceAtLeast(2048)
+        val safeModelCap = modelCapTokens.coerceAtLeast(1024)
         val maxSafe = computeMaxSafeTokens(
             memory = memory,
             modelSizeBytes = modelSizeBytes,
             modelCapTokens = safeModelCap,
-            multimodalActive = multimodalActive
+            multimodalActive = multimodalActive,
+            lowRamMode = lowRamMode
         )
 
         // AOT-compiled Tensor NPU bundles (and static-shape models) have a fixed graph KV size.
@@ -162,7 +170,7 @@ object AdaptiveContextPlanner {
 
         // User explicitly pinned a fixed context window in Settings
         if (userMaxContextTokens > 0) {
-            val clamped = min(userMaxContextTokens, min(maxSafe, safeModelCap)).coerceAtLeast(2048)
+            val clamped = min(userMaxContextTokens, min(maxSafe, safeModelCap)).coerceAtLeast(1024)
             return ContextWindowPlan(
                 targetTokens = clamped,
                 maxSafeTokens = maxSafe,
@@ -176,12 +184,23 @@ object AdaptiveContextPlanner {
 
         // True Adaptive mode (userMaxContextTokens == 0):
         // Pick the smallest tier that comfortably fits the workload + 25% growth headroom,
-        // defaulting to 4K on 8GB+ phones (snappy multi-turn) and 2K on tight-RAM devices.
-        val neededWithHeadroom = (demand.estimatedRequiredTokens() * 1.25).toInt()
-        val floorTier = if (memory.isLowMemory || memory.totalRamGb < 6.5 || memory.availableRamGb < 2.2) {
-            2048
+        // defaulting to 4K on 8GB+ phones, 2K on tight-RAM devices, and 1K on Low-RAM phones.
+        val neededWithHeadroom = if (lowRamMode) {
+            // Leaner headroom in Low-RAM Mode so simple queries stay in 1K until a doc/web/long chat arrives
+            val baseDemand = (demand.historyChars / 3.5).toInt() +
+                (demand.promptChars / 3.5).toInt() +
+                (if (demand.hasDocument) 800 else 0) +
+                (if (demand.hasWebSearch) 850 else 0) +
+                (demand.imageCount * 280) + 420
+            (baseDemand * 1.15).toInt()
         } else {
-            min(4096, maxSafe)
+            (demand.estimatedRequiredTokens() * 1.25).toInt()
+        }
+
+        val floorTier = when {
+            memory.isLowMemory || lowRamMode || memory.availableRamGb < 1.3 -> 1024
+            memory.totalRamGb < 6.5 || memory.availableRamGb < 2.2 -> 2048
+            else -> min(4096, maxSafe)
         }
 
         val desired = max(neededWithHeadroom, floorTier)
@@ -191,7 +210,8 @@ object AdaptiveContextPlanner {
             pickedTier > 4096 && demand.hasDocument -> "Adaptive ${formatK(pickedTier)} (document + RAM)"
             pickedTier > 4096 && demand.hasWebSearch -> "Adaptive ${formatK(pickedTier)} (deep web + RAM)"
             pickedTier > 4096 && demand.historyChars > 4000 -> "Adaptive ${formatK(pickedTier)} (long chat)"
-            pickedTier == 2048 -> "Adaptive 2K (low-RAM guard)"
+            pickedTier == 1024 -> "Adaptive 1K (Low-RAM guard)"
+            pickedTier == 2048 -> if (lowRamMode) "Adaptive 2K (Low-RAM)" else "Adaptive 2K (low-RAM guard)"
             else -> "Adaptive ${formatK(pickedTier)} (max ${formatK(maxSafe)})"
         }
 
@@ -208,8 +228,8 @@ object AdaptiveContextPlanner {
 
     /**
      * Decides whether an active conversation approaching capacity should seamlessly expand its
-     * context window tier (e.g., `4K -> 8K -> 16K`) instead of discarding older messages via
-     * compaction. Returns the next tier token count, or `null` if compaction should be used.
+     * context window tier (e.g., `1K -> 2K` or `4K -> 8K -> 16K`) instead of discarding older
+     * messages via compaction. Returns the next tier token count, or `null` if compaction should be used.
      */
     fun planRuntimeExpansion(
         currentLimitTokens: Int,
@@ -229,14 +249,14 @@ object AdaptiveContextPlanner {
 
     /**
      * Produces fallback context token candidates if the GPU/CPU driver fails to allocate a large
-     * KV cache (e.g., tries `16384 -> 8192 -> 4096 -> null`).
+     * KV cache (e.g., tries `16384 -> 8192 -> 4096 -> 2048 -> 1024 -> null`).
      */
     fun buildFallbackTokenLadder(targetTokens: Int?): List<Int?> {
         if (targetTokens == null) return listOf(null)
         val ladder = mutableListOf<Int?>()
         ladder += targetTokens
         for (tier in TIERS.asReversed()) {
-            if (tier < targetTokens && tier >= 2048) {
+            if (tier < targetTokens && tier >= 1024) {
                 ladder += tier
             }
         }
@@ -272,12 +292,19 @@ object AdaptiveContextPlanner {
                 compactMaxCharsPerTurn = 320,
                 compactionTriggerRatio = 0.78
             )
-            else -> AdaptiveContextBudgets(
+            activeContextTokens >= 1800 -> AdaptiveContextBudgets(
                 maxWebGroundingChars = 1900,
                 maxDocumentChars = 1600,
                 compactMaxTurns = 4,
                 compactMaxCharsPerTurn = 220,
                 compactionTriggerRatio = 0.74
+            )
+            else -> AdaptiveContextBudgets(
+                maxWebGroundingChars = 1100,
+                maxDocumentChars = 950,
+                compactMaxTurns = 3,
+                compactMaxCharsPerTurn = 160,
+                compactionTriggerRatio = 0.72
             )
         }
     }

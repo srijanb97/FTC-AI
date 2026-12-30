@@ -10,6 +10,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.localside.ai.data.SettingsStore
 import com.localside.ai.engine.DeviceHardwareProfile
+import com.localside.ai.scheduler.ScheduledTaskManager
 import com.localside.ai.search.WebSearchClient
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,18 +19,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Manages persisted MCP servers (both built-in LocalSide Device Tools and user-added remote
- * Streamable HTTP MCP servers) and adapts their discovered tools into LiteRT-LM [ToolProvider]s.
+ * Manages persisted MCP servers (built-in Neo Device Tools, v2 Neo Android Actions, and user-added
+ * remote Streamable HTTP MCP servers) and adapts their discovered tools into LiteRT-LM [ToolProvider]s.
  */
 class McpManager(
     context: Context,
     hardwareProfile: DeviceHardwareProfile,
     webSearchClient: WebSearchClient = WebSearchClient(context),
-    settingsStore: SettingsStore? = null
+    settingsStore: SettingsStore? = null,
+    scheduledTaskManager: ScheduledTaskManager = ScheduledTaskManager(context)
 ) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val client = McpClient()
     private val builtInTools = BuiltInDeviceMcpTools(context, hardwareProfile, webSearchClient, settingsStore)
+    private val androidActionTools = AndroidAgentActionTools(context, scheduledTaskManager)
 
     private val _servers = MutableStateFlow(loadServers())
     val servers: StateFlow<List<McpServerConfig>> = _servers.asStateFlow()
@@ -159,15 +162,18 @@ class McpManager(
 
                     override fun execute(paramsJsonString: String): String {
                         Log.i(TAG, "Executing MCP tool $capturedDisplayLabel")
-                        onToolActivity("Calling MCP: $capturedDisplayLabel...")
-                        val result = if (capturedServer.isBuiltIn) {
-                            runCatching { builtInTools.execute(capturedOriginalName, paramsJsonString) }
-                        } else {
-                            client.callToolBlocking(
-                                server = capturedServer,
-                                toolName = capturedOriginalName,
-                                argumentsJson = paramsJsonString
-                            )
+                        onToolActivity("Running: $capturedDisplayLabel...")
+                        val result = when (capturedServer.id) {
+                            BuiltInDeviceMcpTools.SERVER_ID ->
+                                runCatching { builtInTools.execute(capturedOriginalName, paramsJsonString) }
+                            AndroidAgentActionTools.SERVER_ID ->
+                                runCatching { androidActionTools.execute(capturedOriginalName, paramsJsonString) }
+                            else ->
+                                client.callToolBlocking(
+                                    server = capturedServer,
+                                    toolName = capturedOriginalName,
+                                    argumentsJson = paramsJsonString
+                                )
                         }
                         return result.getOrElse { err ->
                             "Tool error ($capturedDisplayLabel): ${err.message ?: "execution failed"}"
@@ -185,9 +191,11 @@ class McpManager(
     private fun loadServers(): List<McpServerConfig> {
         val builtInEnabled = prefs.getBoolean(KEY_BUILTIN_ENABLED, true)
         val builtIn = builtInTools.serverConfig(enabled = builtInEnabled)
+        val androidActionsEnabled = prefs.getBoolean(KEY_ANDROID_ACTIONS_ENABLED, true)
+        val androidActions = androidActionTools.serverConfig(enabled = androidActionsEnabled)
 
         val raw = prefs.getString(KEY_SERVERS_JSON, null)
-        if (raw.isNullOrBlank()) return listOf(builtIn)
+        if (raw.isNullOrBlank()) return listOf(builtIn, androidActions)
 
         val customServers = runCatching {
             val arr = JsonParser.parseString(raw).asJsonArray
@@ -196,7 +204,7 @@ class McpManager(
                     if (!el.isJsonObject) continue
                     val obj = el.asJsonObject
                     val id = obj.get("id")?.asString ?: continue
-                    if (id == BuiltInDeviceMcpTools.SERVER_ID) continue
+                    if (id == BuiltInDeviceMcpTools.SERVER_ID || id == AndroidAgentActionTools.SERVER_ID) continue
                     val tools = mutableListOf<McpToolDefinition>()
                     obj.getAsJsonArray("tools")?.forEach { tEl ->
                         if (tEl.isJsonObject) {
@@ -228,11 +236,12 @@ class McpManager(
             }
         }.getOrDefault(emptyList())
 
-        return listOf(builtIn) + customServers
+        return listOf(builtIn, androidActions) + customServers
     }
 
     private fun persistServers(servers: List<McpServerConfig>) {
-        val builtIn = servers.firstOrNull { it.isBuiltIn }
+        val builtIn = servers.firstOrNull { it.id == BuiltInDeviceMcpTools.SERVER_ID }
+        val androidActions = servers.firstOrNull { it.id == AndroidAgentActionTools.SERVER_ID }
         val customArr = JsonArray()
         servers.filterNot { it.isBuiltIn }.forEach { s ->
             val obj = JsonObject().apply {
@@ -261,6 +270,7 @@ class McpManager(
 
         prefs.edit()
             .putBoolean(KEY_BUILTIN_ENABLED, builtIn?.enabled ?: true)
+            .putBoolean(KEY_ANDROID_ACTIONS_ENABLED, androidActions?.enabled ?: true)
             .putString(KEY_SERVERS_JSON, customArr.toString())
             .apply()
     }
@@ -269,7 +279,8 @@ class McpManager(
         private const val TAG = "McpManager"
         private const val PREFS_NAME = "localside_mcp_prefs"
         private const val KEY_BUILTIN_ENABLED = "builtin_device_tools_enabled"
+        private const val KEY_ANDROID_ACTIONS_ENABLED = "builtin_android_actions_enabled"
         private const val KEY_SERVERS_JSON = "custom_mcp_servers_json"
-        private const val MAX_ACTIVE_TOOLS = 12
+        private const val MAX_ACTIVE_TOOLS = 16
     }
 }
