@@ -121,7 +121,12 @@ fun ChatScreen(viewModel: LocalSideViewModel) {
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (!granted) {
+            viewModel.showMessage("Location permission denied — enable Location in Settings for auto nearby search")
+        }
         val pending = pendingLocationPrompt
         pendingLocationPrompt = null
         if (pending != null) {

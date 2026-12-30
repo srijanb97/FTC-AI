@@ -791,26 +791,43 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
 
-                // 0. Automatic foreground GPS grounding for "nearest / near me / closest" queries
-                // Works across ALL models (even Low-RAM <1B models without MCP) and refines Web Search locally!
+                // 0. Automatic foreground GPS grounding + real nearby-place lookup for "nearest / near me / closest" queries
+                // Works across ALL models (even when Web Search is OFF or Low-RAM Mode skips MCP tools)!
                 val appCtx = getApplication<Application>().applicationContext
                 var liveLocation: com.localside.ai.util.DeviceLocationSnapshot? = null
-                if (com.localside.ai.util.DeviceLocationHelper.isNearbyOrLocationQuery(prompt) &&
-                    com.localside.ai.util.DeviceLocationHelper.hasLocationPermission(appCtx)
-                ) {
-                    _chatState.update { it.copy(searchStatus = "Getting current GPS location...") }
-                    val locRes = com.localside.ai.util.DeviceLocationHelper.getCurrentLocation(appCtx)
-                    locRes.onSuccess { loc ->
-                        liveLocation = loc
-                        _chatState.update {
-                            it.copy(
-                                searchStatus = if (useWebSearch) {
-                                    "Location: ${loc.displayPlace} · searching nearby..."
-                                } else {
-                                    "Location: ${loc.displayPlace}"
-                                }
+                var nearbyPlaces: List<com.localside.ai.util.NearbyPlaceResult> = emptyList()
+                if (com.localside.ai.util.DeviceLocationHelper.isNearbyOrLocationQuery(prompt)) {
+                    if (com.localside.ai.util.DeviceLocationHelper.hasLocationPermission(appCtx)) {
+                        _chatState.update { it.copy(searchStatus = "Getting current GPS location...") }
+                        val locRes = com.localside.ai.util.DeviceLocationHelper.getCurrentLocation(appCtx)
+                        locRes.onSuccess { loc ->
+                            liveLocation = loc
+                            _chatState.update {
+                                it.copy(searchStatus = "Location: ${loc.displayPlace} · finding nearby...")
+                            }
+                            nearbyPlaces = com.localside.ai.util.DeviceLocationHelper.searchNearbyPlaces(
+                                prompt = prompt,
+                                location = loc,
+                                limit = 4
                             )
+                            _chatState.update {
+                                it.copy(
+                                    searchStatus = when {
+                                        nearbyPlaces.isNotEmpty() ->
+                                            "Location: ${loc.displayPlace} · found ${nearbyPlaces.size} nearby"
+                                        useWebSearch ->
+                                            "Location: ${loc.displayPlace} · searching nearby..."
+                                        else ->
+                                            "Location: ${loc.displayPlace}"
+                                    }
+                                )
+                            }
+                        }.onFailure { err ->
+                            _snackbarMessage.value = err.message
+                                ?: "Turn on device Location/GPS to auto-detect nearby places"
                         }
+                    } else {
+                        _snackbarMessage.value = "Allow Location permission for Neo to auto-detect nearby places"
                     }
                 }
 
@@ -968,7 +985,10 @@ class LocalSideViewModel(application: Application) : AndroidViewModel(applicatio
 
                 // Scale document & web grounding budgets to the active (adaptive) context window
                 val locationPrefix = liveLocation?.let { loc ->
-                    com.localside.ai.util.DeviceLocationHelper.buildLocationContextPrefix(loc)
+                    com.localside.ai.util.DeviceLocationHelper.buildLocationContextPrefix(
+                        location = loc,
+                        nearbyPlaces = nearbyPlaces
+                    )
                 }.orEmpty()
                 val effectiveBasePrompt = locationPrefix + if (recalledImagePath != null) {
                     MemoryHelper.buildImageFollowUpPrompt(prompt, isRetryOrCorrection = isImageRetry)

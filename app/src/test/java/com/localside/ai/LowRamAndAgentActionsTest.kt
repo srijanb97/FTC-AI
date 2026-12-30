@@ -288,5 +288,38 @@ class LowRamAndAgentActionsTest {
         assertTrue(prefix.contains("Shibpur, Howrah, West Bengal, India"))
         assertTrue(prefix.contains("22.58390, 88.34260"))
         assertTrue(prefix.contains("Open in Google Maps"))
+
+        assertEquals("hospital", helper.extractNearbyPlaceTerm("Nearest hospital"))
+        assertEquals("metro station", helper.extractNearbyPlaceTerm("What is the closest metro station near me?"))
+
+        val nominatimJson = """
+            [
+              {
+                "name": "Farther Medical Centre",
+                "lat": "22.6100",
+                "lon": "88.3600",
+                "display_name": "Farther Medical Centre, Liluah, Howrah, West Bengal",
+                "address": {"suburb": "Liluah", "city": "Howrah"}
+              },
+              {
+                "name": "Howrah District Hospital",
+                "lat": "22.5865",
+                "lon": "88.3440",
+                "display_name": "Howrah District Hospital, Biplabi Haren Ghosh Sarani, Howrah",
+                "address": {"road": "Biplabi Haren Ghosh Sarani", "city": "Howrah"}
+              }
+            ]
+        """.trimIndent()
+
+        val places = helper.parseNominatimNearbyJson(nominatimJson, howrah.latitude, howrah.longitude, limit = 4)
+        assertEquals(2, places.size)
+        assertEquals("Howrah District Hospital", places[0].name)
+        assertTrue(places[0].distanceKm < places[1].distanceKm)
+        assertTrue(places[0].mapsUrl.startsWith("https://www.google.com/maps/search/?api=1&query="))
+
+        val richPrefix = helper.buildLocationContextPrefix(howrah, places)
+        assertTrue(richPrefix.contains("Howrah District Hospital"))
+        assertTrue(richPrefix.contains("Verified closest places"))
+        assertTrue(richPrefix.contains("[Open in Google Maps]("))
     }
 }
